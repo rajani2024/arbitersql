@@ -8,11 +8,6 @@ dangerously expensive queries before execution, and to autonomously
 disable a compromised or malicious account when evidence genuinely
 warrants it.
 
-See `PROJECT_SUMMARY.md` for the full narrative, `SYSTEM_DEEP_DIVE.md`
-for a component-by-component technical walkthrough, and
-`tests/TEST_PLAN.md` for the complete, confidence-ordered test
-documentation.
-
 ---
 
 ## Architecture, at a glance
@@ -140,10 +135,6 @@ tests/
   TEST_PLAN.md              # Confidence-ordered documentation of every scenario
   debug_*.py                # Standalone, fast-iteration scripts for isolating
                              #  a specific mechanism without the full graph
-PROJECT_SUMMARY.md          # Interview-ready project overview
-SYSTEM_DEEP_DIVE.md          # Component-by-component technical walkthrough
-AGENTIC_AI_TUTORIAL.md        # Agentic AI concepts, grounded in this project
-INTERVIEW_QUESTION_BANK.md    # Full Q&A prep, general + project-specific
 ```
 
 ---
