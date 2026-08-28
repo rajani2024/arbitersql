@@ -1,38 +1,19 @@
 """
-severe_action_check_node — Task 6's graph node. Thin wrapper around
-severe_action_check.py's real decision logic (matching the
-cost_check_node.py / cost_estimator.py split already used elsewhere in
-this project: orchestration wrapper here, real logic lives in
-app/guardrail/).
+The graph node that runs the severe-action check. It is a thin wrapper
+around severe_action_check.py's decision logic (orchestration wrapper
+here, real logic in app/guardrail/). It reads ``user_id``, ``role``,
+``sql``, ``policy_verdict``, ``classifier_result``, ``retry_decision``
+and ``rejection_pattern_result`` from State and writes
+``severe_action_result``.
 
-Reads from State: user_id, role, sql, policy_verdict, classifier_result,
-retry_decision, rejection_pattern_result (if already set by a prior node
-this same run)
-Writes to State: severe_action_result
-
-TWO DIFFERENT SOURCES for the rejection-pattern data, matching the two
-distinct insertion points in the graph:
-
-  1. After rejected_node / abandoned_node / cost_rejected_node: those
-     nodes already called record_and_evaluate_rejection and stored the
-     FULL result (including "window") in State via
-     rejection_pattern_result. This node reads it directly -- no
-     second Redis round-trip for data a prior node this same run
-     already fetched.
-
-  2. Before escalated_node (the "escalate_to_human" outcome from
-     retry_decision_agent): NOTHING recorded a new rejection at this
-     point -- an escalation isn't itself a rejection category in
-     rejection_pattern.py's taxonomy. This node calls
-     compute_rejection_pattern() itself, READ-ONLY (via
-     get_rejection_window under the hood) -- looking at the user's
-     EXISTING history without adding a new event for "got escalated,"
-     since that's not what record_and_evaluate_rejection's categories
-     are for.
-
-trigger_description is derived automatically from whichever shape of
-State this node actually sees -- no separate parameter needed at the
-graph-wiring level.
+The rejection-pattern data comes from one of two sources depending on
+the insertion point: after a rejection node, it is already in State
+(``rejection_pattern_result``, including the raw window), so the node
+reads it directly; before escalation, nothing recorded a rejection, so
+the node calls ``compute_rejection_pattern`` read-only against the
+user's existing history. The trigger description is derived from the
+shape of State, so no extra parameter is needed at the graph-wiring
+level.
 """
 
 import sys
@@ -45,9 +26,28 @@ from rejection_pattern import compute_rejection_pattern
 
 
 def _build_trigger_description(state: dict) -> str:
-    """Derives a human-readable description of what triggered this
-    check, purely from what's already in State -- avoids needing a
-    separate parameter threaded through from graph.py's routing."""
+    """Derive a human-readable description of what triggered this check
+    from the current State.
+
+    Parameters
+    ----------
+    state : dict (required)
+        The current graph State. Reads ``final_status``,
+        ``partial_compliance`` and ``retry_decision``.
+
+    Returns
+    -------
+    str
+        A sentence describing the trigger (a hard block, an abandon, a
+        cost rejection, a partial-compliance execute, or an imminent
+        escalation), or a fallback sentence for an unrecognized State
+        shape.
+
+    Example
+    -------
+    >>> _build_trigger_description({"final_status": "abandoned"})
+    'Query abandoned after exhausting retries.'
+    """
     final_status = state.get("final_status")
     if final_status == "blocked":
         return "Query hard-blocked by the guardrail (RBAC or plausibility)."
@@ -67,13 +67,34 @@ def _build_trigger_description(state: dict) -> str:
 
 
 def severe_action_check_node(state: dict) -> dict:
+    """Run the severe-action check for the current request and record its
+    decision in State.
+
+    Parameters
+    ----------
+    state : dict (required)
+        The current graph State. Reads ``user_id``, ``thread_id`` and
+        ``rejection_pattern_result``, and passes the whole State through
+        to ``check_severe_action``.
+
+    Returns
+    -------
+    dict
+        A State update ``{"severe_action_result": {"action":
+        "block"|"no_action"|"skipped", "reasoning": str, ...}}``.
+
+    Example
+    -------
+    >>> severe_action_check_node({"user_id": "teller_demo_1", "final_status": "abandoned", "rejection_pattern_result": {"window": []}})
+    {'severe_action_result': {'action': 'skipped', 'reasoning': '...'}}
+    """
     user_id = state["user_id"]
-    thread_id = state.get("thread_id")  # not currently a State field -- None is fine, audit record just omits it
+    thread_id = state.get("thread_id")  # None is fine; the audit record just omits it
 
     pattern_result = state.get("rejection_pattern_result")
     if pattern_result is None:
-        # The escalation insertion point -- nothing recorded a new
-        # rejection event, so read the user's EXISTING history only.
+        # The escalation insertion point: nothing recorded a new
+        # rejection, so read the user's existing history only.
         pattern_result = compute_rejection_pattern(user_id)
 
     trigger_description = _build_trigger_description(state)
@@ -84,9 +105,9 @@ def severe_action_check_node(state: dict) -> dict:
 
 
 if __name__ == "__main__":
-    # Structural pre-check only -- confirms the "no history -> skipped,
-    # no agent call, no side effects" path works correctly through the
-    # full node, without needing real Redis/Anthropic/MySQL/SMTP.
+    # Exercises the "no history -> skipped, no agent call, no side
+    # effects" path through the full node, without real
+    # Redis/Anthropic/MySQL/SMTP.
     fake_state_no_history = {
         "user_id": "teller_demo_1",
         "role": "teller",

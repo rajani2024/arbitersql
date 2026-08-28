@@ -1,35 +1,16 @@
 """
-diagnose_rbac_plausibility_survival.py — checks how many of our REAL
-malicious training examples would survive RBAC + plausibility +
-schema_integrity to reach ALLOW (or FLAG) -- the actual population
-risk_tier_threshold needs to be calibrated against, not the full
-malicious training corpus indiscriminately.
+Measures how many real malicious training examples would survive the
+query-content guardrail layers (RBAC + plausibility + schema integrity)
+to reach a clean ALLOW or a FLAG. That surviving subset, not the whole
+malicious corpus, is the population the risk-tier threshold needs to be
+calibrated against.
 
-DELIBERATELY EXCLUDES provenance_novelty/session_anomaly: these
-detectors are tied to a REAL, EXISTING user's Redis history, and our
-malicious training corpus (SQLiV5/Kaggle) has no associated real user
-at all -- testing against a synthetic cold-start user_id would trigger
-provenance_novelty's own documented "cold start = maximum novelty"
-behavior (novelty_score=1.0 for ANY query, regardless of content),
-which would flag everything as an artifact of having no history, not
-genuine content-based detection. This diagnostic isolates the
-QUERY-CONTENT-based detectors specifically -- the ones meaningfully
-testable against context-free payload text.
-
-Uses role="admin" -- the single MOST PERMISSIVE role (allowed_tags=["*"]),
-so anything that survives here would survive under any real, more
-restrictive role too. Isolates whether plausibility/schema_integrity
-ALONE would catch something, independent of role-specific RBAC
-restrictions most of these generic (non-schema-targeted) payloads
-likely wouldn't trigger anyway.
-
-IMPORTANT, same discipline as every dependency-heavy file in this
-project: this could not be executed in the sandbox this was written in
-(plausibility.py requires sentence_transformers, which is unlikely to
-be installed here, on top of schema_catalog.py/threshold_config.py not
-being present in this sandbox at all). Every claim about exact behavior
-is based on reading the real, uploaded detector files directly, not
-verified execution.
+It deliberately excludes provenance-novelty and session-anomaly, since
+those are tied to a real user's Redis history and the malicious corpus
+has no associated user; a synthetic cold-start user would flag
+everything as an artifact of having no history. It uses role ``admin``,
+the most permissive role, so anything that survives here would survive
+under any stricter role.
 
 Usage:
     python app/classifier/diagnose_rbac_plausibility_survival.py
@@ -56,9 +37,29 @@ TEST_ROLE = "admin"
 
 
 def _check_role_policy_stateless(role: str, parsed: dict) -> dict:
-    """Same logic as context_policy_engine.py's _check_role_policy --
-    reimplemented here rather than imported, since that function is a
-    private helper not meant as a public API from that module."""
+    """Apply the RBAC role-policy checks (operations, multi-statement,
+    tags, restricted columns) for a parsed query.
+
+    This mirrors context_policy_engine.py's ``_check_role_policy`` and is
+    reimplemented here because that is a private helper.
+
+    Parameters
+    ----------
+    role : str (required)
+        The role to check against; an unknown role fails safe to block.
+    parsed : dict (required)
+        A ``parse_query`` result; malformed input fails safe to block.
+
+    Returns
+    -------
+    dict
+        ``{"action": "block"|"allow", "reasons": list[str]}``.
+
+    Example
+    -------
+    >>> _check_role_policy_stateless("admin", parse_query("SELECT 1"))
+    {'action': 'allow', 'reasons': []}
+    """
     try:
         policy = get_role_policy(role)
     except (ValueError, KeyError):
@@ -99,8 +100,26 @@ def _check_role_policy_stateless(role: str, parsed: dict) -> dict:
 
 
 def check_survival(sql: str, role: str = TEST_ROLE) -> dict:
-    """Returns which layer stopped this query, or 'survived_to_allow'
-    if RBAC + plausibility + schema_integrity all passed cleanly."""
+    """Determine which guardrail layer would stop a query, if any.
+
+    Parameters
+    ----------
+    sql : str (required)
+        The query to check.
+    role : str, optional (default TEST_ROLE)
+        The role for the RBAC check.
+
+    Returns
+    -------
+    dict
+        ``{"stopped_at": "rbac_block"|"plausibility_block"|"flagged"|
+        "survived_to_allow", "reasons": list[str]}``.
+
+    Example
+    -------
+    >>> check_survival("1' OR SLEEP(5)--")
+    {'stopped_at': 'survived_to_allow', 'reasons': []}
+    """
     parsed = parse_query(sql)
 
     role_result = _check_role_policy_stateless(role, parsed)
@@ -125,6 +144,19 @@ def check_survival(sql: str, role: str = TEST_ROLE) -> dict:
 
 
 def main():
+    """Run the survival analysis over the malicious training examples and
+    print the outcome breakdown.
+
+    Returns
+    -------
+    None
+        Prints per-outcome counts and a sample of any queries that
+        survived to a clean ALLOW.
+
+    Example
+    -------
+    >>> main()  # run as a script
+    """
     print("Loading real training data...")
     train_df = pd.read_csv(os.path.join(PROCESSED_DIR, "train.csv"))
     malicious_queries = train_df[train_df["label"] == 1]["query"].tolist()

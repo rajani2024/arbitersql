@@ -1,14 +1,11 @@
 """
-Day 2 — Step 1: Prepare Lending Club data for loading into MySQL.
-
-Processes the raw Kaggle CSV in CHUNKS rather than loading the entire
-multi-GB file into memory at once. This is the standard approach for
-any dataset too large to comfortably fit in RAM -- and at our target
-scale (millions of rows), that's the normal case, not an edge case.
-
-Reads the raw CSV, cleans/reshapes it, and splits it into three staging
-CSVs matching our schema tables (customers, credit_profile, loans) --
-ready for fast bulk loading via LOAD DATA LOCAL INFILE in load_data.py.
+Prepares the raw Lending Club Kaggle CSV for loading into MySQL. It
+reads the multi-GB file in chunks (never holding the whole file in
+memory), cleans and reshapes each chunk -- stripping percent signs,
+parsing month-year dates, assigning sequential customer/loan ids -- and
+appends the result to three staging CSVs matching the schema tables
+(customers, credit_profile, loans), ready for bulk loading by
+load_data.py.
 
 Usage:
     python scripts/prepare_lendingclub.py
@@ -25,9 +22,8 @@ CUSTOMERS_OUT = OUT_DIR / "customers.csv"
 CREDIT_OUT = OUT_DIR / "credit_profile.csv"
 LOANS_OUT = OUT_DIR / "loans.csv"
 
-# How many rows to hold in memory at once. 200k rows is a comfortable size
-# for most laptops (well under 1GB per chunk) -- lower this if you still
-# hit memory errors, raise it if your machine has plenty of RAM to spare.
+# Rows held in memory per chunk. 200k stays well under 1GB per chunk on
+# a typical laptop; lower it on memory errors, raise it with spare RAM.
 CHUNK_SIZE = 200_000
 
 RAW_COLUMNS = [
@@ -43,7 +39,25 @@ RAW_COLUMNS = [
 
 
 def clean_percent(series: pd.Series) -> pd.Series:
-    """Kaggle stores int_rate/revol_util as strings like '13.56%' -- strip the %."""
+    """Convert a percent-string column (e.g. ``'13.56%'``) to floats.
+
+    Parameters
+    ----------
+    series : pandas.Series (required)
+        The raw column, values like ``'13.56%'`` or missing.
+
+    Returns
+    -------
+    pandas.Series
+        Float values with ``%`` stripped; ``'nan'`` becomes ``None``.
+
+    Example
+    -------
+    >>> clean_percent(pd.Series(["13.56%", "nan"]))
+    0    13.56
+    1      NaN
+    dtype: float64
+    """
     return (
         series.astype(str)
         .str.replace("%", "", regex=False)
@@ -54,15 +68,50 @@ def clean_percent(series: pd.Series) -> pd.Series:
 
 
 def parse_month_year(series: pd.Series) -> pd.Series:
-    """Kaggle dates are 'Dec-2018' style -- MySQL DATE needs YYYY-MM-DD."""
+    """Parse a month-year string column (e.g. ``'Dec-2018'``) to
+    datetimes.
+
+    Parameters
+    ----------
+    series : pandas.Series (required)
+        The raw column in ``%b-%Y`` format.
+
+    Returns
+    -------
+    pandas.Series
+        Datetime values; unparseable entries become ``NaT``.
+
+    Example
+    -------
+    >>> parse_month_year(pd.Series(["Dec-2018"])).dt.date.iloc[0]
+    datetime.date(2018, 12, 1)
+    """
     return pd.to_datetime(series, format="%b-%Y", errors="coerce")
 
 
 def process_chunk(chunk: pd.DataFrame, next_id: int):
-    """Clean one chunk and split it into the three table shapes.
+    """Clean one chunk of raw rows and split it into the three table
+    shapes.
 
-    next_id: the running customer_id/loan_id counter, carried across
-    chunks so IDs stay unique and sequential across the whole file.
+    Parameters
+    ----------
+    chunk : pandas.DataFrame (required)
+        A chunk of the raw CSV. Rows missing ``id`` or ``loan_amnt`` are
+        dropped.
+    next_id : int (required)
+        The running customer/loan id counter, carried across chunks so
+        ids stay unique and sequential.
+
+    Returns
+    -------
+    tuple
+        ``(customers, credit_profile, loans, next_id)`` DataFrames plus
+        the advanced counter; the three DataFrames are ``None`` when the
+        chunk had no usable rows.
+
+    Example
+    -------
+    >>> customers, credit, loans, next_id = process_chunk(raw_chunk, 1)
     """
     chunk = chunk.dropna(subset=["id", "loan_amnt"]).copy()
     if chunk.empty:
@@ -97,6 +146,24 @@ def process_chunk(chunk: pd.DataFrame, next_id: int):
 
 
 def main():
+    """Process the raw CSV chunk by chunk and write the three staging
+    CSVs.
+
+    Returns
+    -------
+    None
+        Overwrites ``customers.csv``, ``credit_profile.csv`` and
+        ``loans.csv`` under ``data/processed/``.
+
+    Raises
+    ------
+    FileNotFoundError
+        If the raw Kaggle CSV is not present at ``RAW_PATH``.
+
+    Example
+    -------
+    >>> main()  # run as a script
+    """
     if not RAW_PATH.exists():
         raise FileNotFoundError(
             f"Expected raw data at {RAW_PATH}. Download from "
@@ -123,8 +190,8 @@ def main():
         if customers is None:
             continue
 
-        # mode="a" appends -- each chunk is written as soon as it's ready,
-        # so at no point do we hold the full output in memory either.
+        # mode="a" appends each chunk as soon as it is ready, so the full
+        # output is never held in memory.
         customers.to_csv(CUSTOMERS_OUT, mode="a", index=False, header=False, na_rep="\\N", lineterminator="\n")
         credit_profile.to_csv(CREDIT_OUT, mode="a", index=False, header=False, na_rep="\\N", lineterminator="\n")
         loans.to_csv(LOANS_OUT, mode="a", index=False, header=False, na_rep="\\N", lineterminator="\n")

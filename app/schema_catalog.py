@@ -1,13 +1,13 @@
 """
-Schema catalog — a structured data dictionary describing the business
-database. This is the single source of truth the schema-retrieval layer
-embeds and searches, and (in Week 2) the same source the Context Policy
-Engine uses for sensitivity-tag enforcement.
-
-Keeping this as a plain Python data structure (not hardcoded prompt text)
-means it's the one place to update if the schema changes, and it's
-reusable across multiple parts of the system -- a real "policy-as-data"
-pattern, not a one-off.
+Schema catalog: a structured data dictionary describing the business
+database as plain Python data. It is the single source of truth the
+schema-retrieval layer embeds and searches, and the source the Context
+Policy Engine reads for column sensitivity tags. Holding the schema as
+data rather than prompt text keeps it in one place to update when the
+database changes and lets multiple parts of the system consume it
+directly. This module also defines the explicit foreign-key graph
+(TABLE_RELATIONSHIPS) used to expand a retrieved table set to the tables
+it would need to join against.
 """
 
 SCHEMA_CATALOG = [
@@ -112,7 +112,27 @@ SCHEMA_CATALOG = [
 
 
 def render_table_document(table_entry: dict) -> str:
-    """Turn one table's catalog entry into a text document for embedding."""
+    """Render one table's catalog entry as the plain-text document that
+    gets embedded and indexed for schema retrieval.
+
+    Parameters
+    ----------
+    table_entry : dict (required)
+        One element of ``SCHEMA_CATALOG``, with ``table``, ``description``
+        and ``columns`` keys.
+
+    Returns
+    -------
+    str
+        A multi-line description listing the table, its description and
+        each column with its type; sensitive columns are marked
+        ``[SENSITIVE]``.
+
+    Example
+    -------
+    >>> render_table_document(SCHEMA_CATALOG[0])
+    'Table: customers\\nDescription: One row per loan applicant/borrower...'
+    """
     lines = [
         f"Table: {table_entry['table']}",
         f"Description: {table_entry['description']}",
@@ -124,12 +144,11 @@ def render_table_document(table_entry: dict) -> str:
     return "\n".join(lines)
 
 
-# Explicit foreign-key relationships, separate from the free-text column
-# descriptions above (those are for the LLM to read; this is for the
-# retriever to reason over programmatically). Used to expand a
-# semantically-retrieved table set to include tables it would need to
-# JOIN against -- relevance for joins is structural, not topical, so
-# embedding similarity alone can't reliably capture it.
+# Explicit foreign-key relationships, kept separate from the free-text
+# column descriptions above so the retriever can reason over them
+# programmatically. Join relevance is structural rather than topical, so
+# embedding similarity alone cannot reliably capture which tables a query
+# would need to join against.
 TABLE_RELATIONSHIPS = {
     "customers": ["credit_profile", "loans"],
     "credit_profile": ["customers"],
@@ -140,8 +159,27 @@ TABLE_RELATIONSHIPS = {
 
 
 def expand_with_related_tables(table_names: list[str]) -> list[str]:
-    """Given a set of table names, return them plus any table directly
-    FK-linked to one of them (deduplicated, order-preserving)."""
+    """Expand a set of table names to also include any table directly
+    foreign-key-linked to one of them.
+
+    Parameters
+    ----------
+    table_names : list[str] (required)
+        The starting table names (typically the semantic matches from
+        schema retrieval).
+
+    Returns
+    -------
+    list[str]
+        The input names followed by any directly related tables not
+        already present; deduplicated and order-preserving. Expansion is
+        one hop only, not transitive.
+
+    Example
+    -------
+    >>> expand_with_related_tables(["loans"])
+    ['loans', 'customers', 'loan_payments']
+    """
     expanded = list(table_names)
     for name in table_names:
         for related in TABLE_RELATIONSHIPS.get(name, []):

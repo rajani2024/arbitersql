@@ -1,15 +1,9 @@
 """
-context_policy_node — wraps evaluate_query() from context_policy_engine.py.
-
-Same thin-wrapper pattern as generate_sql_node: all the real logic (5
-detectors, fusion, short-circuiting) already lives in
-context_policy_engine.py and is already extensively tested. This node's
-only job is translating between State's shape and that function's
-existing signature.
-
-Reads from State: sql, role, user_id
-Writes to State: policy_verdict (the full evaluate_query() result --
-  action, reasons, scores, detector_results)
+The graph node that runs the Context Policy Engine. It is a thin
+adapter over ``evaluate_query`` from context_policy_engine.py, where all
+the real logic (the detectors, their combination, and short-circuiting)
+lives. It reads ``sql``, ``role`` and ``user_id`` from State and writes
+the full verdict dict to ``policy_verdict``.
 """
 
 import sys
@@ -21,6 +15,23 @@ from context_policy_engine import evaluate_query
 
 
 def context_policy_node(state: dict) -> dict:
+    """Evaluate the current SQL against the Context Policy Engine.
+
+    Parameters
+    ----------
+    state : dict (required)
+        The current graph State. Reads ``sql``, ``role`` and ``user_id``.
+
+    Returns
+    -------
+    dict
+        A State update ``{"policy_verdict": <evaluate_query result>}``.
+
+    Example
+    -------
+    >>> context_policy_node({"sql": "SELECT loan_id FROM loans", "role": "teller", "user_id": "teller_demo_1"})
+    {'policy_verdict': {'action': 'allow', 'reasons': [], ...}}
+    """
     sql = state["sql"]
     role = state["role"]
     user_id = state["user_id"]

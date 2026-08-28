@@ -1,21 +1,15 @@
 """
-Day 2 (continued) — Synthetic data: bank_employees + loan_payments.
+Generates the two tables that do not exist in the Kaggle source and
+loads them into MySQL:
 
-Neither table exists in the Kaggle source; both are generated here.
-
-1. bank_employees: small synthetic staff table used by the RBAC/Context
-   Policy layer starting Week 2 (teller / loan_officer / auditor /
-   support_agent / admin).
-
-2. loan_payments: synthetic monthly installment history via a simplified
-   declining-balance amortization schedule. Main lever for reaching
-   production-realistic row counts.
-
-   We sample ~1/SAMPLE_MODULO of loans (spread evenly across the ID range,
-   not clustered) rather than generating history for all 2.26M loans --
-   a deliberate scope decision to keep generation time and disk usage
-   reasonable on a laptop while still landing at 10M+ rows. Lower
-   SAMPLE_MODULO (e.g. to 2 or 3) if you want to push the scale further.
+1. bank_employees: a small synthetic staff table (teller / loan_officer
+   / auditor / support_agent / admin) used by the RBAC / Context Policy
+   layer.
+2. loan_payments: synthetic monthly installment history built from a
+   simplified declining-balance amortization schedule. Roughly
+   1/SAMPLE_MODULO of loans are sampled (spread across the id range) to
+   reach 10M+ rows while keeping generation time and disk use
+   reasonable; lower SAMPLE_MODULO to push the scale further.
 
 Usage:
     python scripts/generate_synthetic_data.py
@@ -47,6 +41,17 @@ ROLE_WEIGHTS = [0.35, 0.30, 0.15, 0.15, 0.05]
 
 
 def get_connection():
+    """Open a root pymysql connection to the configured database.
+
+    Returns
+    -------
+    pymysql.connections.Connection
+        A connection as ``root`` to ``MYSQL_DATABASE``.
+
+    Example
+    -------
+    >>> conn = get_connection()
+    """
     return pymysql.connect(
         host=os.getenv("MYSQL_HOST", "127.0.0.1"),
         port=int(os.getenv("MYSQL_PORT", 3306)),
@@ -57,13 +62,28 @@ def get_connection():
 
 
 def _email_from_name(name: str, used_emails: set) -> str:
-    """Derives a realistic corporate-style email from the generated name
-    (firstname.lastname@arbitersql-bank.com) -- rather than Faker's
-    default fake.email(), which produces addresses unrelated to the
-    person's actual name in the same row (e.g. name='John Smith' next to
-    email='xk29@example.com') -- disconnected-looking for an employee
-    directory. Collision-safe: appends a numeric suffix on the rare
-    chance two employees generate the same name."""
+    """Derive a corporate-style email (``firstname.lastname@arbitersql-bank.com``)
+    from a generated name, so the address matches the person in the same
+    row.
+
+    Parameters
+    ----------
+    name : str (required)
+        The generated full name.
+    used_emails : set (required)
+        Emails already assigned; updated in place. A numeric suffix is
+        appended on a collision.
+
+    Returns
+    -------
+    str
+        A unique email address.
+
+    Example
+    -------
+    >>> _email_from_name("John Smith", set())
+    'john.smith@arbitersql-bank.com'
+    """
     slug = name.lower().replace(" ", ".")
     # Strip anything that isn't alphanumeric or a dot -- Faker names can
     # include suffixes ("Jr.") or apostrophes ("O'Brien").
@@ -79,6 +99,23 @@ def _email_from_name(name: str, used_emails: set) -> str:
 
 
 def generate_bank_employees(conn):
+    """Generate ``NUM_EMPLOYEES`` synthetic staff rows and load them into
+    a truncated ``bank_employees`` table.
+
+    Parameters
+    ----------
+    conn : pymysql.connections.Connection (required)
+        An open database connection.
+
+    Returns
+    -------
+    None
+        Truncates and repopulates ``bank_employees``.
+
+    Example
+    -------
+    >>> generate_bank_employees(get_connection())
+    """
     print(f"Generating {NUM_EMPLOYEES} synthetic bank employees...")
     rows = []
     used_emails = set()
@@ -90,9 +127,8 @@ def generate_bank_employees(conn):
 
     with conn.cursor() as cur:
         cur.execute("TRUNCATE TABLE bank_employees")
-        # account_status not included -- relies on the schema's own
-        # DEFAULT 'active', consistent with "every new employee starts
-        # active" being the schema's job to guarantee, not every caller's.
+        # account_status is omitted so it takes the schema's DEFAULT
+        # 'active'.
         cur.executemany(
             "INSERT INTO bank_employees (employee_name, role, branch_state, email) "
             "VALUES (%s, %s, %s, %s)",
@@ -103,11 +139,51 @@ def generate_bank_employees(conn):
 
 
 def term_to_months(term_str: str) -> int:
+    """Parse a loan term string (e.g. ``'36 months'``) to an integer
+    month count.
+
+    Parameters
+    ----------
+    term_str : str (required)
+        The raw term string; the leading integer is used.
+
+    Returns
+    -------
+    int
+        The number of months.
+
+    Example
+    -------
+    >>> term_to_months(" 36 months ")
+    36
+    """
     return int(term_str.strip().split()[0])
 
 
 def generate_payments_for_chunk(loans_chunk: pd.DataFrame) -> pd.DataFrame:
-    """Simplified declining-balance amortization schedule per loan."""
+    """Build a synthetic payment history for each loan in a chunk using a
+    simplified declining-balance amortization schedule.
+
+    Parameters
+    ----------
+    loans_chunk : pandas.DataFrame (required)
+        Loans with ``loan_id``, ``loan_amnt``, ``term``, ``int_rate``,
+        ``installment`` and ``issue_d``. Rows missing key fields are
+        skipped.
+
+    Returns
+    -------
+    pandas.DataFrame
+        Payment rows with columns ``loan_id``, ``payment_date``,
+        ``payment_amount``, ``principal_component``,
+        ``interest_component`` and ``late_flag``. Each payment has a 5%
+        chance of being marked late.
+
+    Example
+    -------
+    >>> generate_payments_for_chunk(loans_chunk).columns.tolist()
+    ['loan_id', 'payment_date', 'payment_amount', 'principal_component', 'interest_component', 'late_flag']
+    """
     records = []
     for row in loans_chunk.itertuples(index=False):
         if pd.isna(row.issue_d) or pd.isna(row.term) or pd.isna(row.int_rate):
@@ -152,6 +228,25 @@ def generate_payments_for_chunk(loans_chunk: pd.DataFrame) -> pd.DataFrame:
 
 
 def generate_loan_payments(conn):
+    """Generate synthetic payment history for the sampled loans, write it
+    to ``PAYMENTS_OUT``, and bulk-load it into a truncated
+    ``loan_payments`` table.
+
+    Parameters
+    ----------
+    conn : pymysql.connections.Connection (required)
+        An open database connection.
+
+    Returns
+    -------
+    None
+        Overwrites ``loan_payments.csv``, repopulates the table, and
+        prints warnings and the resulting row count.
+
+    Example
+    -------
+    >>> generate_loan_payments(get_connection())
+    """
     PAYMENTS_OUT.unlink(missing_ok=True)
 
     print(f"Sampling ~1/{SAMPLE_MODULO} of loans for payment history...")
@@ -203,6 +298,17 @@ def generate_loan_payments(conn):
 
 
 def main():
+    """Generate and load both synthetic tables.
+
+    Returns
+    -------
+    None
+        Populates ``bank_employees`` and ``loan_payments``.
+
+    Example
+    -------
+    >>> main()  # run as a script
+    """
     conn = get_connection()
     try:
         generate_bank_employees(conn)

@@ -1,8 +1,10 @@
 """
-Tests for retry_routing.route_retry_decision(), using realistic
-policy_verdict fixtures (shaped exactly like real evaluate_query()
-output we've already seen). No Redis needed -- this operates on an
-already-computed verdict dict.
+Tests for retry_routing.route_retry_decision() using policy_verdict
+fixtures shaped like real evaluate_query() output. Each data-record
+case feeds a verdict and retry count to the router and asserts a
+predicate on the result, covering deterministic rules A-E and the cases
+that fall through to the agent. No Redis needed. Exits non-zero if any
+case fails.
 
 Usage:
     python scripts/test_retry_routing.py
@@ -17,6 +19,19 @@ from retry_routing import route_retry_decision
 
 
 def _base_verdict():
+    """Build a baseline FLAG verdict with every detector clean.
+
+    Returns
+    -------
+    dict
+        An ``evaluate_query``-shaped verdict that individual test cases
+        mutate to exercise one rule.
+
+    Example
+    -------
+    >>> _base_verdict()["action"]
+    'flag'
+    """
     return {
         "action": "flag",
         "scores": {
@@ -140,6 +155,18 @@ TEST_CASES.append({
 
 
 def main():
+    """Run every routing case and exit with the failure count.
+
+    Returns
+    -------
+    None
+        Prints each case's result and verdict, then calls ``sys.exit``
+        (1 if any failure, else 0).
+
+    Example
+    -------
+    >>> main()  # run as a script
+    """
     passed, failed = 0, 0
     for case in TEST_CASES:
         result = route_retry_decision(case["verdict"], case["retry_count"])

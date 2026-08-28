@@ -1,31 +1,17 @@
 """
-new_user_grace_period.py — shared helper for provenance_novelty.py and
-session_anomaly.py's cold-start handling.
+Shared cold-start helper for provenance_novelty.py and
+session_anomaly.py. Both detectors score a user with no history at the
+cautious maximum by default, which is right for an old account that
+mysteriously has no history but wrong for a legitimately onboarded
+hire's first query. This module distinguishes the two by account age:
+within an admin-configurable grace period (default 24h) of account
+creation, the cold-start case is scored leniently; past it, the
+cautious behavior is preserved. A long-dormant account suddenly
+activating therefore still reads as a signal.
 
-WHY THIS EXISTS: both detectors previously returned MAXIMUM score (1.0)
-for a user with zero history at all -- defensible for "an old account
-mysteriously has no history," but genuinely wrong for "a brand-new,
-legitimately-authenticated hire's very first query," which would
-otherwise face maximum friction on day one. A flat 0.0 for ALL
-cold-start cases was considered and rejected: it would ALSO give a
-free pass to a long-dormant account suddenly activating -- itself a
-real, meaningful security signal (compromised-but-inactive credentials,
-an ex-employee's account never revoked) that a flat score would erase
-entirely.
-
-THE FIX: distinguish "genuinely new" from "old but empty" by account
-age, not just presence/absence of history. Within an admin-configurable
-grace period (default 24h) of account creation -> lenient (0.0
-novelty/anomaly, cold-start scoring stays as before). Past the grace
-period, still cold-start -> the original cautious behavior (1.0)
-is preserved.
-
-Note: this is a NEW dependency for both detectors, which were
-previously pure-Redis-plus-computation with no MySQL access at all.
-Uses a READ-ONLY DB connection (MYSQL_READONLY_USER) deliberately --
-this is a lookup, not an administrative action, so least-privilege
-access is the right choice, unlike severe_action_check.py's admin-level
-connection for actually disabling an account.
+The lookup uses a read-only MySQL connection (MYSQL_READONLY_USER),
+since it is a read, not an administrative action. The module is split
+into a pure function (no DB) and a DB-connected wrapper.
 """
 
 import os
@@ -41,19 +27,41 @@ GRACE_PERIOD_HOURS = get_threshold("cold_start", "new_user_grace_period_hours", 
 
 
 def compute_grace_period_status(created_at_ts, now_ts: int, grace_period_hours: float = None) -> dict:
-    """Pure core logic -- no DB, directly testable.
+    """Decide whether an account is within its new-user grace period,
+    with no DB dependency.
 
-    created_at_ts: unix timestamp of account creation, or None if the
-    user_id could not be resolved to a real account at all.
+    Parameters
+    ----------
+    created_at_ts : int | None (required)
+        Unix timestamp of account creation, or ``None`` if the user_id
+        could not be resolved to a real account.
+    now_ts : int (required)
+        Unix timestamp treated as "now".
+    grace_period_hours : float, optional (default None)
+        Grace-period length in hours; ``GRACE_PERIOD_HOURS`` is used when
+        omitted.
+
+    Returns
+    -------
+    dict
+        ``{"within_grace_period": bool, "reason":
+        "new_account"|"established_account"|"user_not_found",
+        "account_age_hours": float | None, "grace_period_hours":
+        float}``. An unresolvable identity returns
+        ``within_grace_period`` ``False``.
+
+    Example
+    -------
+    >>> compute_grace_period_status(1_000_000_000 - 3600, 1_000_000_000)
+    {'within_grace_period': True, 'reason': 'new_account', 'account_age_hours': 1.0, 'grace_period_hours': 24}
     """
     grace_period_hours = GRACE_PERIOD_HOURS if grace_period_hours is None else grace_period_hours
 
     if created_at_ts is None:
-        # Unresolvable identity -- treat as MORE concerning, not less,
-        # than an old-but-empty account. An unrecognized user_id reaching
-        # this code at all (State's user_id is assumed pre-authenticated
-        # by the outer application, per the earlier design discussion)
-        # is itself unusual and shouldn't be treated leniently.
+        # An unresolvable identity is treated as more concerning than an
+        # old-but-empty account: user_id is assumed pre-authenticated by
+        # the outer application, so an unrecognized one reaching here is
+        # itself unusual and is not scored leniently.
         return {
             "within_grace_period": False,
             "reason": "user_not_found",
@@ -73,12 +81,29 @@ def compute_grace_period_status(created_at_ts, now_ts: int, grace_period_hours: 
 
 
 def is_within_new_user_grace_period(user_id: str, now_ts: int = None) -> dict:
-    """DB-connected wrapper -- looks up created_at from bank_employees,
-    then delegates to the pure function above. Returns the SAME shape
-    as compute_grace_period_status; callers only need
-    result["within_grace_period"], but the rest is kept for
-    logging/debugging, matching this project's established convention
-    of rich, informative return values rather than a bare bool."""
+    """Look up a user's account creation time and decide whether they are
+    within the new-user grace period.
+
+    Parameters
+    ----------
+    user_id : str (required)
+        The requester's identifier, matched against ``employee_name`` or
+        ``email`` in ``bank_employees``.
+    now_ts : int, optional (default None)
+        Unix timestamp treated as "now"; real time is used when omitted.
+
+    Returns
+    -------
+    dict
+        The same shape as ``compute_grace_period_status``. Callers
+        typically read only ``within_grace_period``; the rest is kept
+        for logging.
+
+    Example
+    -------
+    >>> is_within_new_user_grace_period("teller_demo_1")
+    {'within_grace_period': False, 'reason': 'established_account', 'account_age_hours': 512.0, 'grace_period_hours': 24}
+    """
     import pymysql
 
     now_ts = now_ts or int(time.time())

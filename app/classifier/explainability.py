@@ -1,40 +1,15 @@
 """
-explainability.py — the SHAP-based explainability layer, ported from
-the thesis's Section 10 (init_shap_background_static,
-make_fusion_static_predictor, explain_static_features_with_shap,
-compute_token_occlusion_saliency, compute_global_static_shap_summary).
-
-SCOPE, deliberately: this explains the ML CLASSIFIER's own decision
-(why did the fusion model assign this probability) -- it does NOT
-integrate with context_policy_engine.py or attempt to explain the
-WHOLE system's combined verdict. That combination (context policy +
-ML classifier -> one final risk tier) is Task 5's job (risk-tier
-fusion), not yet designed for our system -- building an integrated
-"explain the whole decision" wrapper here would be reaching ahead of
-that design work, not just porting explainability mechanics.
-
-WHAT CHANGED FROM THE THESIS: the thesis's show_xai_dashboard() renders
-a 3-panel matplotlib figure -- appropriate for a notebook, but a
-mismatch for this project's established convention (real, testable
-CLI scripts with text output, not notebook visualizations, throughout
-this entire project). The core SHAP/occlusion MECHANICS are ported
-faithfully; the presentation layer is a clear, structured text report
-instead of a matplotlib figure. A matplotlib version could be added
-later as an optional extra, not a replacement for the text report.
-
-WHAT STAYED VERBATIM: the actual explanation techniques themselves --
-SHAP KernelExplainer over the static feature space with the token
-sequence held FIXED (make_fusion_static_predictor's wrapping technique
-is exactly how SHAP needs to be pointed at one branch of a two-input
-model), and occlusion-based token saliency (mask each token with PAD,
-measure the resulting probability delta) for the CNN branch, which
-needs no gradient access and works for any black-box sequence model.
-
-IMPORTANT, same discipline as every other tensorflow/shap-dependent
-file in this project: this could not be executed in the sandbox this
-was written in (no network access to install tensorflow or shap here).
-Every claim about exact behavior is based on documented API knowledge,
-not verified execution.
+SHAP-based explainability for the ML fusion classifier. It explains why
+the fusion model assigned a given probability to one query; it does not
+attempt to explain the whole system's combined verdict. Two techniques
+are used: SHAP KernelExplainer over the static feature space with the
+token sequence held fixed (via a single-input wrapper around the
+two-input model), and occlusion-based token saliency for the CNN branch
+(mask each token with PAD, measure the probability delta), which needs
+no gradient access. All attribution math runs in log-odds (logit)
+space, because raw-probability deltas collapse to near zero on
+confident predictions; the reported headline probability stays the real
+value. The output is a structured text report rather than a plot.
 """
 
 import os
@@ -54,9 +29,30 @@ PROCESSED_DIR = os.path.join(
 
 
 def init_shap_background_static(X_static_train: np.ndarray, max_background: int = 200, random_state: int = 25) -> np.ndarray:
-    """Subsamples a small, representative background set from training
-    static features -- used by KernelExplainer to approximate E[f(X)]
-    over the static feature space, conditional on a fixed sequence."""
+    """Subsample a background set of static feature vectors for
+    KernelExplainer to approximate ``E[f(X)]`` over the static feature
+    space.
+
+    Parameters
+    ----------
+    X_static_train : numpy.ndarray (required)
+        The training static feature matrix.
+    max_background : int, optional (default 200)
+        Maximum number of background rows; the full matrix is returned
+        when it has no more rows than this.
+    random_state : int, optional (default 25)
+        Seed for the subsampling RNG.
+
+    Returns
+    -------
+    numpy.ndarray
+        A ``float32`` array of at most ``max_background`` rows.
+
+    Example
+    -------
+    >>> init_shap_background_static(X_static_train, max_background=200).shape
+    (200, 27)
+    """
     rng = np.random.default_rng(random_state)
     X = np.asarray(X_static_train, dtype="float32")
     n_samples = X.shape[0]
@@ -66,35 +62,63 @@ def init_shap_background_static(X_static_train: np.ndarray, max_background: int 
     return X[idx]
 
 
-_LOGIT_EPS = 1e-7  # numerical stability clip -- avoids log(0)/division-by-zero
-                    # exactly the case our own saturated predictions (0.0000/1.0000) hit directly
+_LOGIT_EPS = 1e-7  # clip bound that avoids log(0) / division by zero on
+                    # saturated predictions (0.0000 / 1.0000)
 
 
 def _to_logit(p: np.ndarray) -> np.ndarray:
-    """Converts probability to log-odds (logit) space. Unlike raw
-    probability (bounded [0,1], saturates near the edges), logit is
-    unbounded -- the same underlying sensitivity that's invisible near
-    p=0 or p=1 in probability space becomes visible here. This is the
-    standard, well-established fix for perturbation-based explainers
-    (SHAP, occlusion) producing near-zero attributions on saturated
-    predictions -- found via real testing: BOTH our test queries
-    predicted at the extreme (1.0000 malicious, 0.0000 benign),
-    producing essentially all-zero SHAP values and occlusion deltas in
-    raw probability space, even though the underlying computation
-    clearly depends on these features (different inputs produce very
-    different predictions elsewhere). The reported prediction to a
-    human stays the real probability -- only the internal attribution
-    math switches spaces."""
+    """Convert probabilities to log-odds (logit) space.
+
+    Logit is unbounded, so sensitivity that is invisible near p=0 or p=1
+    in probability space becomes visible; this is the standard fix for
+    perturbation-based explainers producing near-zero attributions on
+    confident predictions. Inputs are clipped to
+    ``[_LOGIT_EPS, 1 - _LOGIT_EPS]`` first.
+
+    Parameters
+    ----------
+    p : numpy.ndarray (required)
+        Probabilities in [0, 1].
+
+    Returns
+    -------
+    numpy.ndarray
+        The corresponding log-odds values.
+
+    Example
+    -------
+    >>> _to_logit(np.array([0.5]))
+    array([0.])
+    """
     p_clipped = np.clip(p, _LOGIT_EPS, 1 - _LOGIT_EPS)
     return np.log(p_clipped / (1 - p_clipped))
 
 
 def make_fusion_static_predictor(fusion_model, seq_ids_fixed: np.ndarray, use_logit: bool = True):
-    """Wraps the two-input fusion model into a single-input callable
-    over JUST the static feature space, with the token sequence held
-    FIXED at whatever query is being explained. use_logit=True (the
-    default) returns log-odds instead of raw probability -- see
-    _to_logit()'s docstring for why this matters."""
+    """Wrap the two-input fusion model into a single-input callable over
+    the static feature space, with the token sequence held fixed.
+
+    Parameters
+    ----------
+    fusion_model : tensorflow.keras.Model (required)
+        The trained fusion model.
+    seq_ids_fixed : numpy.ndarray (required)
+        The token-ID sequence to hold fixed for every prediction.
+    use_logit : bool, optional (default True)
+        When True, the callable returns log-odds instead of raw
+        probability.
+
+    Returns
+    -------
+    callable
+        ``f(X_static_batch) -> ndarray`` returning one value per row.
+
+    Example
+    -------
+    >>> predict = make_fusion_static_predictor(model, seq_ids)
+    >>> predict(background_static).shape
+    (200, 1)
+    """
     seq_ids_fixed = np.asarray(seq_ids_fixed, dtype="int32").reshape(1, -1)
 
     def _predict_static_only(X_static_batch: np.ndarray) -> np.ndarray:
@@ -109,12 +133,36 @@ def make_fusion_static_predictor(fusion_model, seq_ids_fixed: np.ndarray, use_lo
 
 def explain_static_features_with_shap(fusion_model, seq_ids: np.ndarray, static_vec_scaled: np.ndarray,
                                        background_static: np.ndarray, feature_names: list, nsamples: int = 100) -> dict:
-    """SHAP explanation for ONE query's static features, sequence held
-    fixed. Computed in LOG-ODDS space (see make_fusion_static_predictor)
-    -- shap_value/base_value units are logit, not probability. This is
-    the standard tradeoff for meaningful attributions on confident
-    predictions; ranking and direction (+/-) remain the meaningful,
-    interpretable parts regardless of unit."""
+    """Compute a SHAP explanation for one query's static features, with
+    the token sequence held fixed, in log-odds space.
+
+    Parameters
+    ----------
+    fusion_model : tensorflow.keras.Model (required)
+        The trained fusion model.
+    seq_ids : numpy.ndarray (required)
+        The query's token-ID sequence.
+    static_vec_scaled : numpy.ndarray (required)
+        The query's scaled static feature vector.
+    background_static : numpy.ndarray (required)
+        The SHAP background set from ``init_shap_background_static``.
+    feature_names : list (required)
+        Names aligned with the static feature vector.
+    nsamples : int, optional (default 100)
+        KernelExplainer sample count.
+
+    Returns
+    -------
+    dict
+        ``{"shap_values", "base_value", "feature_names",
+        "feature_values", "ordered_importance" (a DataFrame sorted by
+        ``|shap|``), "units": "logit (log-odds)"}``.
+
+    Example
+    -------
+    >>> explain_static_features_with_shap(model, seq_ids, static_scaled, bg, STATIC_FEATURE_COLS)["units"]
+    'logit (log-odds)'
+    """
     import shap
 
     static_vec_scaled = np.asarray(static_vec_scaled, dtype="float32").reshape(1, -1)
@@ -144,23 +192,40 @@ def explain_static_features_with_shap(fusion_model, seq_ids: np.ndarray, static_
 
 def compute_token_occlusion_saliency(fusion_model, seq_ids: np.ndarray, static_vec_scaled: np.ndarray,
                                       pad_id: int, token_to_str: dict = None, debug_precision: bool = False) -> dict:
-    """For each real (non-PAD) token position: mask it with PAD_ID,
-    re-predict, and record how much the prediction dropped, MEASURED IN
-    LOG-ODDS SPACE (same reasoning as explain_static_features_with_shap
-    -- raw probability deltas collapse to ~0 for saturated/confident
-    predictions). p_orig is still reported as the real probability;
-    delta_prob is in logit units.
+    """Compute per-token occlusion saliency: mask each non-PAD token
+    with PAD, re-predict, and record the log-odds delta from the
+    original prediction.
 
-    debug_precision=True prints the RAW, full-precision prediction
-    (not rounded for display) for the original and first few occluded
-    versions -- diagnostic for distinguishing "predictions genuinely
-    differ but by a tiny amount" from "predictions are bit-for-bit
-    identical (a real float32 precision floor, not fixable by
-    adjusting epsilon)." Found necessary via real testing: a benign
-    query predicted at p=0.0000 (displayed) produced uniformly
-    +0.0000 occlusion deltas for EVERY token, unlike the malicious
-    case at the opposite extreme, which showed clear, real
-    differentiation after the same logit fix."""
+    Parameters
+    ----------
+    fusion_model : tensorflow.keras.Model (required)
+        The trained fusion model.
+    seq_ids : numpy.ndarray (required)
+        The query's token-ID sequence.
+    static_vec_scaled : numpy.ndarray (required)
+        The query's scaled static feature vector, held fixed.
+    pad_id : int (required)
+        The padding token id used to mask a position.
+    token_to_str : dict, optional (default None)
+        Map from token id to display string; when omitted, token text is
+        ``None``.
+    debug_precision : bool, optional (default False)
+        When True, prints full-precision predictions and flags positions
+        with identical importance values (possible max-pooling
+        saturation).
+
+    Returns
+    -------
+    dict
+        ``{"p_orig" (real probability), "importance" (per-position
+        log-odds deltas), "tokens", "token_text", "top_positions" (a
+        DataFrame sorted by ``|delta|``), "units": "logit (log-odds)"}``.
+
+    Example
+    -------
+    >>> compute_token_occlusion_saliency(model, seq_ids, static_scaled, pad_id=0)["units"]
+    'logit (log-odds)'
+    """
     seq_ids = np.asarray(seq_ids, dtype="int32").copy()
     static_vec_scaled = np.asarray(static_vec_scaled, dtype="float32").reshape(1, -1)
 
@@ -196,16 +261,11 @@ def compute_token_occlusion_saliency(fusion_model, seq_ids: np.ndarray, static_v
         token_text = [None] * max_len
 
     if debug_precision:
-        # Explicit check for genuinely-identical importance values across
-        # DIFFERENT positions -- added after a real observed case (two
-        # adjacent tokens, 'union' and 'select', producing bit-for-bit
-        # identical deltas in a live run). Distinguishes "the model
-        # genuinely produces the same output for both individual
-        # occlusions" (a real, explainable GlobalMaxPooling1D property --
-        # if neither masked position was ever the argmax-contributing
-        # position for any filter, or both belong to the same detected
-        # n-gram window, masking either one can leave the pooled output
-        # identical) from "a bug is producing a duplicate by coincidence."
+        # Flag identical importance values across different positions.
+        # This can be a real GlobalMaxPooling1D property (if neither
+        # masked position was the argmax for any filter, or both fall in
+        # the same n-gram window, masking either leaves the pooled output
+        # unchanged), so it is reported for inspection, not as an error.
         non_pad_positions = [i for i in range(max_len) if seq_ids[i] != pad_id]
         seen_values = {}
         for i in non_pad_positions:
@@ -227,15 +287,10 @@ def compute_token_occlusion_saliency(fusion_model, seq_ids: np.ndarray, static_v
         rows.append({"position": pos, "token_id": tid, "token_text": txt, "delta_prob": float(delta), "delta_abs": abs(float(delta))})
     df_top = pd.DataFrame(rows)
     if not df_top.empty:
-        # Sort by ABSOLUTE magnitude, matching explain_static_features_with_shap's
-        # shap_abs sorting -- found via real testing to be a genuine, necessary
-        # fix, not just cosmetic consistency: sorting by signed value descending
-        # silently hid the single most informative result in one real test case
-        # (a token whose occlusion swung the prediction by 5 orders of magnitude
-        # in probability space, correctly producing a LARGE NEGATIVE logit delta
-        # -- which sorted to the bottom of a descending-by-signed-value list,
-        # past the head(10) display cutoff, while genuinely near-zero deltas
-        # filled the visible top 10 instead).
+        # Sort by absolute magnitude, matching the SHAP report's
+        # ``shap_abs`` sorting: a large negative delta is as informative
+        # as a large positive one and must not be pushed past the display
+        # cutoff.
         df_top = df_top.sort_values("delta_abs", ascending=False).reset_index(drop=True)
 
     return {
@@ -249,9 +304,38 @@ def compute_global_static_shap_summary(fusion_model, X_seq: np.ndarray, X_static
                                         background_static: np.ndarray, feature_names: list,
                                         n_samples: int = 50, shap_nsamples: int = 100,
                                         random_state: int = 25) -> pd.DataFrame:
-    """Runs per-query SHAP over a random subset of a dataset and
-    aggregates mean |SHAP| per feature -- a GLOBAL view of which static
-    features matter most overall."""
+    """Aggregate per-query SHAP over a random subset of a dataset into
+    mean ``|SHAP|`` per static feature, giving a global importance view.
+
+    Parameters
+    ----------
+    fusion_model : tensorflow.keras.Model (required)
+        The trained fusion model.
+    X_seq : numpy.ndarray (required)
+        Token-ID sequences for the dataset.
+    X_static_scaled : numpy.ndarray (required)
+        Scaled static feature vectors, aligned with ``X_seq``.
+    background_static : numpy.ndarray (required)
+        The SHAP background set.
+    feature_names : list (required)
+        Static feature names.
+    n_samples : int, optional (default 50)
+        Number of dataset rows to sample.
+    shap_nsamples : int, optional (default 100)
+        KernelExplainer sample count per row.
+    random_state : int, optional (default 25)
+        Seed for row sampling.
+
+    Returns
+    -------
+    pandas.DataFrame
+        Columns ``feature`` and ``mean_abs_shap``, sorted descending.
+
+    Example
+    -------
+    >>> compute_global_static_shap_summary(model, X_seq, X_static, bg, STATIC_FEATURE_COLS).iloc[0]["feature"]
+    'f_risky_function_count'
+    """
     rng = np.random.default_rng(random_state)
     X_seq = np.asarray(X_seq)
     X_static_scaled = np.asarray(X_static_scaled, dtype="float32")
@@ -280,7 +364,44 @@ def compute_global_static_shap_summary(fusion_model, X_seq: np.ndarray, X_static
 def explain_query(query: str, fusion_model, vocab: dict, vocab_config: dict, max_seq_len: int,
                    static_scaler, background_static: np.ndarray, rare_tokens: set,
                    inv_vocab: dict = None, shap_nsamples: int = 100, debug_precision: bool = False) -> dict:
-    """Runs the full explanation for one query."""
+    """Run the full explanation pipeline (prediction, static-feature
+    SHAP, token occlusion saliency) for one query.
+
+    Parameters
+    ----------
+    query : str (required)
+        The SQL query to explain.
+    fusion_model : tensorflow.keras.Model (required)
+        The trained fusion model.
+    vocab : dict (required)
+        Token -> id map.
+    vocab_config : dict (required)
+        The vocabulary config (provides ``pad_id`` etc.).
+    max_seq_len : int (required)
+        Padded sequence length.
+    static_scaler : object (required)
+        The fitted StandardScaler for static features.
+    background_static : numpy.ndarray (required)
+        The SHAP background set.
+    rare_tokens : set (required)
+        Rare-token set for static feature computation.
+    inv_vocab : dict, optional (default None)
+        Id -> token map for readable token labels.
+    shap_nsamples : int, optional (default 100)
+        KernelExplainer sample count.
+    debug_precision : bool, optional (default False)
+        Passed through to the occlusion saliency debug output.
+
+    Returns
+    -------
+    dict
+        ``{"query", "predicted_prob", "static_shap", "token_saliency"}``.
+
+    Example
+    -------
+    >>> explain_query("1' OR SLEEP(5)--", model, vocab, cfg, 64, scaler, bg, rare)["predicted_prob"]
+    0.998
+    """
     seq_ids = np.array(encode_query_to_ids(query, vocab, vocab_config, max_seq_len), dtype="int32")
 
     feats = compute_static_features_for_query(query, rare_tokens=rare_tokens)
@@ -306,11 +427,32 @@ def explain_query(query: str, fusion_model, vocab: dict, vocab_config: dict, max
 
 
 def format_explanation_report(result: dict, max_features: int = 10, max_tokens: int = 10) -> str:
-    """Text-based report -- the CLI-friendly counterpart to the
-    thesis's 3-panel matplotlib dashboard. NOTE: static_shap/
-    token_saliency values are in LOG-ODDS (logit) units, not raw
-    probability -- see _to_logit()'s docstring for why. The headline
-    predicted_prob is still the real, reportable probability."""
+    """Render an ``explain_query`` result as a structured text report.
+
+    Attribution values are shown in log-odds units; the headline
+    predicted probability is the real value.
+
+    Parameters
+    ----------
+    result : dict (required)
+        The dict returned by ``explain_query``.
+    max_features : int, optional (default 10)
+        Number of top static features to list.
+    max_tokens : int, optional (default 10)
+        Number of top salient tokens to list.
+
+    Returns
+    -------
+    str
+        The formatted multi-line report.
+
+    Example
+    -------
+    >>> print(format_explanation_report(explain_query(...)))
+    ======================================================================
+    Query: 1' OR SLEEP(5)--
+    ...
+    """
     lines = []
     lines.append("=" * 70)
     lines.append(f"Query: {result['query']}")

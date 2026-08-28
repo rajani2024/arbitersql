@@ -1,25 +1,24 @@
 """
-Day 3 — Build the schema vector index.
-
-Lives in scripts/, not app/, because this is a one-time (or
-re-run-on-schema-change) setup task -- not something the running
-application calls itself. Same category as load_data.py.
+Builds the Chroma schema vector index used by schema_retriever.py. It
+renders each table in SCHEMA_CATALOG to a text document, embeds the
+documents with the sentence-transformers model, and writes them into a
+fresh ``schema_tables`` collection (dropping any existing one). This is
+a one-time setup task, re-run when the schema changes.
 
 Usage (from the project root):
     python scripts/build_schema_index.py
 """
 
 import os
-os.environ.setdefault("TF_CPP_MIN_LOG_LEVEL", "2")   # hide TF info/warning noise (oneDNN notice etc.)
-os.environ.setdefault("ANONYMIZED_TELEMETRY", "False")  # hide Chroma's broken telemetry attempt
+os.environ.setdefault("TF_CPP_MIN_LOG_LEVEL", "2")   # hide TF info/warning noise
+os.environ.setdefault("ANONYMIZED_TELEMETRY", "False")  # disable Chroma's telemetry attempt
 
 import sys
 from pathlib import Path
 
-# app/ holds the actual application code (schema_catalog.py). This script
-# lives in a sibling folder, so we add app/ to the import path explicitly
-# rather than restructuring into a formal installed package -- simplest
-# thing that works for a project this size.
+# This script lives in a sibling folder to app/, which holds
+# schema_catalog.py; add app/ to the import path explicitly rather than
+# packaging the project.
 sys.path.insert(0, str(Path(__file__).parent.parent / "app"))
 
 import chromadb
@@ -32,6 +31,18 @@ EMBEDDING_MODEL = "all-MiniLM-L6-v2"
 
 
 def main():
+    """Render, embed, and index every table in ``SCHEMA_CATALOG``.
+
+    Returns
+    -------
+    None
+        Rebuilds the ``schema_tables`` collection under
+        ``VECTOR_STORE_DIR``, replacing any existing one.
+
+    Example
+    -------
+    >>> main()  # run as a script
+    """
     print(f"Loading embedding model '{EMBEDDING_MODEL}' (first run downloads it, ~90MB)...")
     model = SentenceTransformer(EMBEDDING_MODEL)
 

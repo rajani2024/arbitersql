@@ -1,14 +1,13 @@
 """
-First end-to-end pipeline: natural language question -> generated SQL ->
-executed against the real database -> real results.
-
-Instrumented with timing at every stage so slowness can be attributed to
-the right layer: module imports (one-time, loading ML libraries),
-embedding model loading (one-time), schema retrieval (per-question but
-cheap), the Claude API call (per-question, network+model latency), and
-SQL execution (per-question, real database work -- this is the one
-that's expected to vary most, since some queries are inherently more
-expensive against a 16M-row database than others).
+End-to-end demonstration pipeline: it takes a natural-language question,
+generates SQL for it, executes that SQL against the real database, and
+returns the results. This is the thin driver that wires the SQL generator
+and the executor together; it predates the full LangGraph orchestration
+graph and is kept as a minimal reference path and manual test harness.
+Every stage is timed so latency can be attributed to the right layer:
+one-time module imports (ML/DB libraries), per-question schema retrieval,
+the per-question Claude API call, and per-question SQL execution against
+the 16M-row database, which is expected to vary most between queries.
 """
 
 import time
@@ -27,6 +26,31 @@ print(f"[timing] Module imports (loading ML/DB libraries): "
 
 
 def ask_database(question: str, role: str) -> dict:
+    """Generate SQL for a natural-language question and, if SQL was
+    produced, execute it against the database under the given role.
+
+    Parameters
+    ----------
+    question : str (required)
+        The natural-language question to answer.
+    role : str (required)
+        The RBAC role the query executes under, e.g. ``"teller"`` or
+        ``"auditor"``.
+
+    Returns
+    -------
+    dict
+        Always contains ``question``, ``role``, ``sql``, ``explanation``,
+        ``execution`` and ``total_time_s``. When SQL was generated it also
+        contains ``tables_used`` and an ``execution`` dict from
+        ``execute_sql``; when the generator declined, ``sql`` is ``""``
+        and ``execution`` is ``None``.
+
+    Example
+    -------
+    >>> ask_database("Which employees are auditors?", "auditor")
+    {'question': 'Which employees are auditors?', 'role': 'auditor', 'sql': 'SELECT ...', ...}
+    """
     total_start = time.perf_counter()
 
     generation = generate_sql(question)

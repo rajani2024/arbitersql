@@ -1,18 +1,12 @@
 """
-build_vocab_and_sequences.py — the connective step between tuning and
-actual use: reads the REAL, evidence-derived min_freq/max_seq_len from
-config/classifier_cnn_thresholds.json (produced by tune_cnn_thresholds.py),
-builds the vocabulary from train.csv using that min_freq, encodes
-train/val/test into padded ID sequences using that max_seq_len, and
-SAVES both the vocabulary and the encoded sequences -- not just prints
-them -- so:
-  (a) the fusion classifier's training step doesn't need to rebuild the
-      vocabulary or re-encode every time it runs, and
-  (b) at real inference time later (when this classifier is wired into
-      the actual guardrail pipeline), the SAME fixed vocabulary can be
-      loaded directly, rather than needing train.csv available at
-      inference time at all -- a real production requirement, not just
-      a training-time convenience.
+Build and persist the classifier's vocabulary and encoded sequences.
+It reads the tuned ``min_freq`` and ``max_seq_len`` from
+config/classifier_cnn_thresholds.json, builds the vocabulary from
+train.csv only (so val/test never influence it), encodes all three
+splits into padded ID sequences, and saves the vocabulary, the encoded
+sequence arrays, and the label arrays under the processed-data
+directory. Persisting these means training does not rebuild them each
+run and inference can load a fixed vocabulary without needing train.csv.
 
 Usage:
     python app/classifier/build_vocab_and_sequences.py
@@ -39,6 +33,20 @@ VOCAB_OUT_PATH = os.path.join(PROCESSED_DIR, "vocab.json")
 
 
 def main():
+    """Build the vocabulary and encoded sequences and write all
+    artifacts to ``PROCESSED_DIR``.
+
+    Returns
+    -------
+    None
+        Writes ``vocab.json``, ``X_seq_{train,val,test}.npy`` and
+        ``y_{train,val,test}.npy``, and prints a per-split ``<UNK>``
+        rate as a distribution-mismatch check.
+
+    Example
+    -------
+    >>> main()  # run as a script
+    """
     print(f"Loading tuned thresholds from: {THRESHOLDS_PATH}")
     with open(THRESHOLDS_PATH, "r") as f:
         thresholds = json.load(f)
@@ -67,11 +75,9 @@ def main():
     print(f"  X_seq_val:   {X_seq_val.shape}")
     print(f"  X_seq_test:  {X_seq_test.shape}\n")
 
-    # UNK-rate sanity check -- how much of val/test ends up as <UNK>
-    # (tokens the vocabulary, built from TRAIN only, never saw)? A high
-    # rate here would be a real, visible sign of a train/val/test
-    # distribution mismatch, worth catching now rather than discovering
-    # it silently later during training.
+    # <UNK>-rate check: how much of val/test maps to <UNK> (tokens the
+    # train-only vocabulary never saw). A high rate signals a
+    # train/val/test distribution mismatch.
     for name, X in [("train", X_seq_train), ("val", X_seq_val), ("test", X_seq_test)]:
         non_pad = X[X != config["pad_id"]]
         unk_rate = (non_pad == config["unk_id"]).mean() if len(non_pad) > 0 else 0.0
@@ -86,9 +92,8 @@ def main():
     np.save(os.path.join(PROCESSED_DIR, "X_seq_val.npy"), X_seq_val)
     np.save(os.path.join(PROCESSED_DIR, "X_seq_test.npy"), X_seq_test)
 
-    # Labels saved alongside for convenience -- the fusion classifier's
-    # training step needs y_train/y_val/y_test paired with these exact
-    # same row orderings.
+    # Labels saved alongside, paired with the same row ordering as the
+    # encoded sequences, for the training step.
     np.save(os.path.join(PROCESSED_DIR, "y_train.npy"), train_df["label"].to_numpy())
     np.save(os.path.join(PROCESSED_DIR, "y_val.npy"), val_df["label"].to_numpy())
     np.save(os.path.join(PROCESSED_DIR, "y_test.npy"), test_df["label"].to_numpy())

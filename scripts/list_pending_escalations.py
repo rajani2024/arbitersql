@@ -1,15 +1,12 @@
 """
-list_pending_escalations.py — human-readable view of what's currently
-paused for review, and who it's waiting on. Reads ONLY our own simple
-tracking layer (escalation_tracker.py) -- never needs to decode
-LangGraph's raw checkpoint keys directly (which, confirmed by hand
-against real redis-cli output, require base64-decoding blobs and
-understanding LangGraph's internal channel/task vocabulary just to
-answer "who is this pending for, and why?").
+Human-readable view of what is currently paused for human review. It
+reads only the escalation_tracker.py tracking layer (not LangGraph's
+raw checkpoint keys) and either lists every pending escalation or, with
+``--thread-id``, reports the status of one thread.
 
 Usage:
     python scripts/list_pending_escalations.py                    # every pending escalation
-    python scripts/list_pending_escalations.py --thread-id <id>   # check ONE specific thread
+    python scripts/list_pending_escalations.py --thread-id <id>   # check one specific thread
 """
 
 import sys
@@ -22,6 +19,24 @@ from escalation_tracker import get_pending, list_all_pending
 
 
 def _print_record(record: dict) -> None:
+    """Print one pending-escalation record as an indented field block.
+
+    Parameters
+    ----------
+    record : dict (required)
+        A tracking record from ``escalation_tracker`` (``thread_id``,
+        ``user_id``, ``role``, ``question``, ``sql``, ``reasoning``,
+        ``paused_at``).
+
+    Returns
+    -------
+    None
+        Writes to stdout only.
+
+    Example
+    -------
+    >>> _print_record(get_pending("t-1"))
+    """
     print(f"  thread_id:  {record.get('thread_id')}")
     print(f"  user_id:    {record.get('user_id')}  (role: {record.get('role')})")
     print(f"  question:   {record.get('question')}")
@@ -31,6 +46,18 @@ def _print_record(record: dict) -> None:
 
 
 def main():
+    """Parse arguments and either list all pending escalations or report
+    one thread's status.
+
+    Returns
+    -------
+    None
+        Writes the result to stdout.
+
+    Example
+    -------
+    >>> main()  # run as a script
+    """
     parser = argparse.ArgumentParser(description="List or check pending human-review escalations.")
     parser.add_argument("--thread-id", default=None, help="Check ONE specific thread_id's status, instead of listing everything.")
     args = parser.parse_args()

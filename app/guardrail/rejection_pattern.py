@@ -1,28 +1,21 @@
 """
-Rejection pattern detector (Task 3).
+Rejection-pattern detector. It computes two deterministic scores from a
+user's recent rejection history and returns them separately, alongside
+the raw rejection window; it does not judge whether the user is
+confused or probing, which is severe_action_check's job.
 
-Deliberately stays DETERMINISTIC, matching every other detector in this
-system -- computes two scores from real counts, nothing more. The
-"confused user vs. probing attacker" JUDGMENT is explicitly NOT this
-module's job; it belongs to a future agentic node (Task 6's
-severe_action_decision_node), which will receive the real rejection
-sequence and reason about it the way retry_decision_node already reasons
-about converging-vs-thrashing retry attempts. This module's outputs are
-the clean, evidence-based INPUTS that decision needs -- never a
-pre-baked verdict.
+  - rejection_rate_score: whether the user is being rejected faster than
+    their own active-hours baseline predicts (same spike logic as
+    session_anomaly.py).
+  - diversity_score: the fraction of known rejection categories that
+    appear in the recent window. Low diversity tends to read as
+    confusion, high as probing, but that interpretation is left to the
+    severe-action agent.
 
-Two scores, deliberately returned separately, not pre-combined:
-  - rejection_rate_score: is this user being rejected more than THEIR
-    OWN baseline rate would predict? Same active-hours-baseline logic as
-    session_anomaly.py's rate spike.
-  - diversity_score: how many DISTINCT categories of rejection appear in
-    the recent window? Low diversity reads as confusion-shaped; high
-    diversity reads as probing-shaped -- though that INTERPRETATION is
-    the future agentic node's job, not this module's.
-
-Structured as pure computation (testable without Redis) + a thin
-Redis-connected wrapper + a combined record-and-evaluate function, the
-single entry point every terminal rejection node actually calls.
+The module is split into a pure scoring function (no Redis), a
+Redis-connected read wrapper, and ``record_and_evaluate_rejection`` --
+the single entry point every terminal rejection node calls, which
+records the rejection and evaluates the updated pattern in one step.
 """
 
 import sys
@@ -40,22 +33,40 @@ KNOWN_REASON_CATEGORIES = [
     "abandoned",
     "cost_catastrophic",
     "human_rejected",
-    # Task 6 follow-up: a multi-part request where part was declined
-    # while another part still executed successfully -- previously
-    # completely untracked (see execute_node.py's own comment on this
-    # for the full Query 8 finding). Recorded even though the query
-    # itself succeeded, since it's the DECLINED part that's the
-    # security-relevant signal here.
+    # A multi-part request where one part was declined while another part
+    # executed successfully. Recorded even though the query itself
+    # succeeded, because the declined part is the security-relevant
+    # signal.
     "partial_decline",
 ]
 
 
 def compute_rejection_pattern_from_window(window: list, now_ts: int) -> dict:
-    """Pure core logic -- no Redis, directly testable.
+    """Compute the rejection-rate and diversity scores from a user's
+    rejection window, with no Redis dependency.
 
-    window: list of {"ts", "reason_category", "detail"}, ALREADY
-    including the rejection just recorded -- meant to be called
-    immediately after record_rejection_event().
+    Parameters
+    ----------
+    window : list (required)
+        The user's rejection events as ``{"ts", "reason_category",
+        "detail"}`` dicts, already including the rejection just recorded.
+    now_ts : int (required)
+        Unix timestamp treated as "now" for the recent-window cutoff.
+
+    Returns
+    -------
+    dict
+        ``{"rejection_rate_score": float, "diversity_score": float,
+        "recent_rejection_count": int, "distinct_categories": list[str],
+        "avg_rate_per_hour": float, "cold_start": bool, "window":
+        list}``. An empty window returns the all-zero cold-start result.
+
+    Example
+    -------
+    >>> compute_rejection_pattern_from_window(
+    ...     [{"ts": 1_000_000_000, "reason_category": "rbac_block", "detail": "x"}],
+    ...     1_000_000_000)
+    {'rejection_rate_score': 0.0, 'diversity_score': 0.167, 'recent_rejection_count': 1, ...}
     """
     window = window or []
 
@@ -88,22 +99,34 @@ def compute_rejection_pattern_from_window(window: list, now_ts: int) -> dict:
         "distinct_categories": sorted(categories_seen),
         "avg_rate_per_hour": round(avg_rate_per_hour, 2),
         "cold_start": False,
-        # Added for Task 6: the raw rejection events, not just the
-        # computed scores -- so severe_action_check_node (which needs
-        # to hand the FULL history to its agent, not just summary
-        # statistics) doesn't need a second Redis round-trip for data
-        # this function already received. Purely additive -- every
-        # existing key is unchanged, so the 4 existing callers
-        # (rejected_node, abandoned_node, cost_rejected_node,
-        # resolve_escalation.py), which only read specific keys by
-        # name, are unaffected.
+        # The raw rejection events are returned alongside the computed
+        # scores so severe_action_check_node can hand the full history to
+        # its agent without a second Redis round-trip.
         "window": window,
     }
 
 
 def compute_rejection_pattern(user_id: str, now_ts: int = None) -> dict:
-    """Redis-connected wrapper -- reads the CURRENT rejection window.
-    Does NOT record anything itself."""
+    """Read a user's current rejection window from Redis and score it.
+    This does not record anything.
+
+    Parameters
+    ----------
+    user_id : str (required)
+        The requester's identifier.
+    now_ts : int, optional (default None)
+        Unix timestamp treated as "now"; real time is used when omitted.
+
+    Returns
+    -------
+    dict
+        The ``compute_rejection_pattern_from_window`` result.
+
+    Example
+    -------
+    >>> compute_rejection_pattern("teller_demo_1")
+    {'rejection_rate_score': 0.0, 'diversity_score': 0.0, ..., 'cold_start': True, 'window': []}
+    """
     from session_store import get_rejection_window
 
     now_ts = now_ts or int(time.time())
@@ -112,9 +135,34 @@ def compute_rejection_pattern(user_id: str, now_ts: int = None) -> dict:
 
 
 def record_and_evaluate_rejection(user_id: str, reason_category: str, detail: str, ts: int = None) -> dict:
-    """THE single entry point every terminal rejection node calls --
-    records this rejection, then immediately evaluates the updated
-    pattern in one call."""
+    """Record a rejection for a user and evaluate their updated rejection
+    pattern in one call. This is the entry point every terminal
+    rejection node uses.
+
+    Parameters
+    ----------
+    user_id : str (required)
+        The requester's identifier.
+    reason_category : str (required)
+        The rejection category, e.g. ``"rbac_block"``.
+    detail : str (required)
+        Human-readable detail for the rejection.
+    ts : int, optional (default None)
+        Unix timestamp for the rejection and evaluation; the current
+        time is used when omitted.
+
+    Returns
+    -------
+    dict
+        The ``compute_rejection_pattern`` result reflecting the newly
+        recorded rejection.
+
+    Example
+    -------
+    >>> record_and_evaluate_rejection("teller_demo_1", "rbac_block",
+    ...                               "Table 'credit_profile' denied for role 'teller'.")
+    {'rejection_rate_score': 0.0, 'diversity_score': 0.167, 'recent_rejection_count': 1, ...}
+    """
     from session_store import record_rejection_event
 
     ts = ts or int(time.time())

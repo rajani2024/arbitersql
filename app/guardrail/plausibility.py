@@ -1,53 +1,29 @@
 """
-Plausibility detector — the hallucination safety net.
+Plausibility detector: the hallucination safety net. It checks a parsed
+query's tables and columns against the real schema and classifies each
+unknown name as a near-miss (resembles a real name; likely a generation
+slip, eligible for one bounded retry) or foreign (no resemblance; hard
+block). It also flags joins between real tables that have no
+foreign-key path connecting them.
 
-CLASSIFICATION: an unknown table/column is classified as NEAR-MISS
-(likely an LLM generation slip -- gets one bounded retry, via the
-orchestration layer) vs FOREIGN (doesn't resemble our schema at all --
-hard block, no retry).
-
-SIMILARITY METHOD -- hybrid character + semantic, over EXPANDED candidates:
-A pure character-similarity version worked for typos ('loan' vs 'loans')
-but missed conceptual matches. Adding semantic embedding similarity
-(reusing schema retrieval's sentence-transformers model) was the first
-fix -- but real testing found a second, more subtle issue: 'employe' vs
-'bank_employees' still scored only 0.36 semantic similarity, because
-sentence-transformers embeds the WHOLE compound string as one blended
-concept ("bank" + "employees" together), diluting similarity to just
-the "employees" component that actually matters for this comparison.
-
-Fix: comparison candidates now include each known name's underscore-
-split COMPONENTS as well as the whole name (e.g. 'bank_employees' also
-contributes 'bank' and 'employees' as separate things to match against).
-This targets the real root cause and helps both similarity methods, not
-just semantic -- 'employe' vs the component 'employees' alone scores
-highly on character similarity too, no embedding needed.
-
-PERFORMANCE NOTE: the embedding model is only invoked when there's an
-actual unknown table/column to classify -- a fully valid query (the
-common case) never touches it.
-
-Returns:
-    {"action": "block"|"flag"|"allow", "reasons": [...],
-     "implausibility_score": float, "diagnostics": {...}}
+Name similarity is hybrid: the higher of a character-similarity ratio
+and a semantic embedding similarity, compared against candidates that
+include not only each real name but also its underscore-split
+components (so "employe" matches the "employees" component of
+"bank_employees" rather than the diluted whole-string embedding). The
+embedding model is loaded lazily and only when there is an unknown name
+to classify, so a fully valid query never touches it.
 """
 
 import os
 os.environ.setdefault("TF_CPP_MIN_LOG_LEVEL", "2")
 os.environ.setdefault("ANONYMIZED_TELEMETRY", "False")
-# Force offline-first for the embedding model. Found necessary via a
-# real, reproduced failure: SentenceTransformer(...), given just a
-# model name, tries to PING Hugging Face Hub over the network to check
-# for updates -- even when the model is ALREADY cached locally from
-# every earlier successful run in this project. A transient DNS/
-# connectivity failure at that moment (MaxRetryError resolving
-# huggingface.co) hard-errored instead of falling back to the local
-# cache. A security-critical guardrail component should not depend on
-# live internet access to function at all -- this forces
-# huggingface_hub to use ONLY the local cache, never attempting a
-# network call. setdefault(), not a hard override, matching the
-# pattern already used for the two env vars above -- any deployment-
-# level setting elsewhere still takes precedence.
+# Force the embedding model offline: given only a model name,
+# SentenceTransformer pings the Hugging Face Hub to check for updates
+# even when the model is already cached locally, so a transient network
+# failure would break this guardrail. These env vars make huggingface_hub
+# use the local cache only. setdefault() lets any deployment-level
+# setting take precedence, matching the two env vars above.
 os.environ.setdefault("HF_HUB_OFFLINE", "1")
 os.environ.setdefault("TRANSFORMERS_OFFLINE", "1")
 
@@ -82,9 +58,26 @@ _column_candidate_embeddings = None
 
 
 def _expand_names_for_matching(names: set[str]) -> dict[str, str]:
-    """For each real name, also include its underscore-split components as
-    separate comparison candidates -- maps each candidate string (whole
-    or component) back to which REAL name it represents."""
+    """Expand a set of real names into a candidate map that also contains
+    each name's underscore-split components.
+
+    Parameters
+    ----------
+    names : set[str] (required)
+        The real table or column names.
+
+    Returns
+    -------
+    dict[str, str]
+        Maps each candidate string (whole name or component) to the real
+        name it represents. A component already mapped is not
+        overwritten.
+
+    Example
+    -------
+    >>> _expand_names_for_matching({"bank_employees"})
+    {'bank_employees': 'bank_employees', 'bank': 'bank_employees', 'employees': 'bank_employees'}
+    """
     candidate_to_real = {}
     for name in names:
         candidate_to_real[name] = name
@@ -95,6 +88,19 @@ def _expand_names_for_matching(names: set[str]) -> dict[str, str]:
 
 
 def _get_embedding_model():
+    """Return the shared SentenceTransformer model, importing and loading
+    it on first use.
+
+    Returns
+    -------
+    SentenceTransformer
+        The loaded ``all-MiniLM-L6-v2`` model.
+
+    Example
+    -------
+    >>> _get_embedding_model().encode(["employees"]).shape
+    (1, 384)
+    """
     global _model
     if _model is None:
         from sentence_transformers import SentenceTransformer
@@ -103,6 +109,22 @@ def _get_embedding_model():
 
 
 def _get_table_candidates():
+    """Return the cached table-name matching candidates, building them
+    (expanded names, sorted list, embeddings) on first use.
+
+    Returns
+    -------
+    tuple
+        ``(candidate_map, candidate_names, candidate_embeddings)`` for
+        table names, where ``candidate_map`` maps candidate string to
+        real table name.
+
+    Example
+    -------
+    >>> cmap, names, embs = _get_table_candidates()
+    >>> cmap["employees"]
+    'bank_employees'
+    """
     global _table_candidate_map, _table_candidate_names, _table_candidate_embeddings
     if _table_candidate_embeddings is None:
         _table_candidate_map = _expand_names_for_matching(_KNOWN_TABLES)
@@ -113,6 +135,22 @@ def _get_table_candidates():
 
 
 def _get_column_candidates():
+    """Return the cached column-name matching candidates, building them
+    (expanded names, sorted list, embeddings) on first use.
+
+    Returns
+    -------
+    tuple
+        ``(candidate_map, candidate_names, candidate_embeddings)`` for
+        column names, where ``candidate_map`` maps candidate string to
+        real column name.
+
+    Example
+    -------
+    >>> cmap, names, embs = _get_column_candidates()
+    >>> "fico_range_low" in cmap
+    True
+    """
     global _column_candidate_map, _column_candidate_names, _column_candidate_embeddings
     if _column_candidate_embeddings is None:
         _column_candidate_map = _expand_names_for_matching(_ALL_KNOWN_COLUMNS)
@@ -123,6 +161,26 @@ def _get_column_candidates():
 
 
 def _cosine_sims(vector, matrix):
+    """Compute cosine similarity between one vector and each row of a
+    matrix.
+
+    Parameters
+    ----------
+    vector : array-like (required)
+        The query embedding.
+    matrix : array-like (required)
+        A 2-D array of candidate embeddings, one per row.
+
+    Returns
+    -------
+    numpy.ndarray
+        A 1-D array of similarities, one per row of ``matrix``.
+
+    Example
+    -------
+    >>> _cosine_sims([1.0, 0.0], [[1.0, 0.0], [0.0, 1.0]])
+    array([1., 0.])
+    """
     import numpy as np
     vector = np.array(vector)
     matrix = np.array(matrix)
@@ -132,6 +190,27 @@ def _cosine_sims(vector, matrix):
 
 
 def _character_similarity(name: str, candidate_names: list[str]) -> tuple[float, str]:
+    """Find the candidate most similar to ``name`` by character-level
+    sequence ratio.
+
+    Parameters
+    ----------
+    name : str (required)
+        The unknown name to match.
+    candidate_names : list[str] (required)
+        The candidate strings to compare against.
+
+    Returns
+    -------
+    tuple[float, str]
+        ``(best_ratio, best_candidate)``; ``(0.0, "")`` when there are no
+        candidates.
+
+    Example
+    -------
+    >>> _character_similarity("loan", ["loans", "customers"])
+    (0.888..., 'loans')
+    """
     if not candidate_names:
         return 0.0, ""
     scores = [(SequenceMatcher(None, name, c).ratio(), c) for c in candidate_names]
@@ -139,6 +218,29 @@ def _character_similarity(name: str, candidate_names: list[str]) -> tuple[float,
 
 
 def _semantic_similarity(name: str, candidate_names: list[str], candidate_embeddings) -> tuple[float, str]:
+    """Find the candidate most similar to ``name`` by embedding cosine
+    similarity.
+
+    Parameters
+    ----------
+    name : str (required)
+        The unknown name to match.
+    candidate_names : list[str] (required)
+        The candidate strings, aligned with ``candidate_embeddings``.
+    candidate_embeddings : array-like (required)
+        Precomputed embeddings for ``candidate_names``.
+
+    Returns
+    -------
+    tuple[float, str]
+        ``(best_similarity, best_candidate)``; ``(0.0, "")`` when there
+        are no candidates.
+
+    Example
+    -------
+    >>> _semantic_similarity("staff", names, embeddings)
+    (0.71, 'employees')
+    """
     if not candidate_names:
         return 0.0, ""
     model = _get_embedding_model()
@@ -149,6 +251,33 @@ def _semantic_similarity(name: str, candidate_names: list[str], candidate_embedd
 
 
 def _hybrid_similarity(name: str, candidate_map: dict, candidate_names: list[str], candidate_embeddings) -> dict:
+    """Score an unknown name against the candidates using the better of
+    character and semantic similarity.
+
+    Parameters
+    ----------
+    name : str (required)
+        The unknown table or column name.
+    candidate_map : dict (required)
+        Maps candidate string to the real name it stands for.
+    candidate_names : list[str] (required)
+        The candidate strings, aligned with ``candidate_embeddings``.
+    candidate_embeddings : array-like (required)
+        Precomputed embeddings for ``candidate_names``.
+
+    Returns
+    -------
+    dict
+        ``{"similarity": float, "char_similarity": float,
+        "semantic_similarity": float, "method": "character"|"semantic",
+        "matched_against": str, "matched_real_name": str | None}``.
+        ``similarity`` is clamped to at most 1.0.
+
+    Example
+    -------
+    >>> _hybrid_similarity("employe", cmap, names, embs)
+    {'similarity': 0.93, 'method': 'character', 'matched_against': 'employees', 'matched_real_name': 'bank_employees', ...}
+    """
     char_score, char_best = _character_similarity(name, candidate_names)
     semantic_score, semantic_best = _semantic_similarity(name, candidate_names, candidate_embeddings)
 
@@ -157,12 +286,9 @@ def _hybrid_similarity(name: str, candidate_map: dict, candidate_names: list[str
     else:
         combined, method, matched_candidate = semantic_score, "semantic", semantic_best
 
-    # Clamp -- cosine similarity against a near-identical vector can
-    # produce tiny floating-point overshoot past the mathematical bound
-    # of 1.0 (e.g. 1.0000001192...), which then rounds implausibility_score
-    # to a confusing -0.0 downstream. Doesn't change any decision (-0.0
-    # behaves identically to 0.0 in every threshold comparison), but
-    # worth a clean fix rather than leaving a cosmetic artifact.
+    # Clamp to 1.0: cosine similarity against a near-identical vector can
+    # overshoot the mathematical bound by a floating-point epsilon, which
+    # would otherwise round implausibility_score to -0.0 downstream.
     combined = min(combined, 1.0)
 
     return {
@@ -176,6 +302,26 @@ def _hybrid_similarity(name: str, candidate_map: dict, candidate_names: list[str
 
 
 def _find_disconnected_groups(referenced_tables: list[str]) -> list[tuple]:
+    """Detect whether the referenced tables split into more than one
+    connected component under the foreign-key graph.
+
+    Parameters
+    ----------
+    referenced_tables : list[str] (required)
+        The real tables a query joins.
+
+    Returns
+    -------
+    list[tuple]
+        One ``(table_a, table_b)`` representative pair per adjacent pair
+        of disconnected components; empty when the tables are all
+        connected or fewer than two were given.
+
+    Example
+    -------
+    >>> _find_disconnected_groups(["bank_employees", "customers"])
+    [('bank_employees', 'customers')]
+    """
     if len(referenced_tables) < 2:
         return []
 
@@ -207,8 +353,32 @@ def _find_disconnected_groups(referenced_tables: list[str]) -> list[tuple]:
 
 
 def compute_plausibility(parsed: dict) -> dict:
-    # Defensive: malformed/missing input -- treat as "nothing to
-    # evaluate," not flagged/blocked. Absence of data is not evidence.
+    """Check a parsed query for hallucinated tables/columns and
+    unsupported joins, and return an allow/flag/block verdict.
+
+    Parameters
+    ----------
+    parsed : dict (required)
+        A ``parse_query`` result. Malformed or missing input returns an
+        ``"allow"`` verdict with empty diagnostics.
+
+    Returns
+    -------
+    dict
+        ``{"action": "block"|"flag"|"allow", "reasons": list[str],
+        "implausibility_score": float, "diagnostics": dict}``. ``block``
+        with score 1.0 when any name is foreign; ``flag`` for near-miss
+        names (score ``1 - avg_similarity``) or unsupported joins (score
+        ``0.3`` per disconnected pair, capped at 1.0); otherwise
+        ``allow`` with score 0.0.
+
+    Example
+    -------
+    >>> compute_plausibility(parse_query("SELECT * FROM loan WHERE grade = 'A'"))
+    {'action': 'flag', 'reasons': ['References table(s) resembling real tables...'], 'implausibility_score': 0.11, 'diagnostics': {...}}
+    """
+    # Malformed or missing input is treated as "nothing to evaluate"
+    # rather than flagged or blocked.
     if not parsed or not isinstance(parsed, dict):
         return {
             "action": "allow",

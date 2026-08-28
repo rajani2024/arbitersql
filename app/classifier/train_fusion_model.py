@@ -1,59 +1,18 @@
 """
-train_fusion_model.py — trains the real fusion classifier on our
-actual assembled data, ported from the thesis's train_final_fusion_model
-(Section 6.4).
+Trains the fusion classifier on the assembled data. It loads only the
+train and validation splits -- the test set is never touched here, so
+the script can be re-run during iteration without turning the test set
+into a second validation set. Test evaluation lives in
+evaluate_on_test.py and is run exactly once, after all tuning is final.
 
-DELIBERATELY DOES NOT TOUCH THE TEST SET AT ALL -- not "trains on
-train, but also checks test out of curiosity." This script only ever
-loads train/val. The reasoning is methodological, not just caution:
-the test set's entire value comes from being a ONE-TIME, unbiased
-estimate of real-world performance. The moment test results influence
-ANY decision -- even indirectly, like "test looked fine, let's skip
-tuning" or "test looked weak, let's tune more" -- the test set has
-effectively become a second validation set, and whatever gets reported
-from it afterward is no longer a trustworthy, unbiased number. This
-script is meant to be run repeatedly during iteration (baseline, then
-possibly hyperparameter tuning informed by VAL results only) without
-any risk of that leakage, structurally, not just by discipline.
-
-Test-set evaluation lives in a SEPARATE script (evaluate_on_test.py),
-deliberately -- run exactly once, only after every architecture/
-hyperparameter decision is completely final, never revisited afterward.
-
-Loads every artifact built by the earlier steps in this pipeline:
-  - config/classifier_cnn_thresholds.json  (min_freq, max_seq_len)
-  - data/processed/classifier/vocab.json    (vocab_size)
-  - X_seq_train/val.npy / X_static_train/val.npy / y_train/val.npy
-
-Trains with EarlyStopping on val_loss (patience=7, restore_best_weights
--- so the FINAL saved model is the best checkpoint seen during
-training, not just whatever the last epoch happened to produce),
-matching the thesis's own final-training configuration (max_epochs=50,
-batch_size=128) -- used here as an informed starting point, not a
-guaranteed-optimal choice for our reassembled dataset.
-
-Evaluates on VAL ONLY after training (ROC-AUC, F1, precision, recall,
-plus a full confusion matrix) -- real, honest numbers on our actual
-data, not assumed from the thesis's own reported results, which were
-measured on a different dataset entirely.
-
-Saves the trained fusion model AND the CNN encoder extracted as its own
-standalone sub-model (useful later for inspection/explainability work),
-plus raw prediction probabilities for train/val (needed for Task 5's
-risk-tier threshold calibration later -- calibrated against VAL, per
-standard practice, never against test).
-
-IMPORTANT, same discipline as every other tensorflow-dependent file in
-this project: this could not be executed in the sandbox this was
-written in (no network access to install tensorflow here). Every claim
-about its exact behavior is based on knowledge of tf.keras's documented
-API, not verified execution. This is the highest-stakes untested file
-in the classifier so far -- it is a genuine, multi-step, hours-scale
-training run, not a quick structural check -- so please watch the
-FIRST few epochs of real output closely before letting it run to
-completion, and stop it if anything looks obviously wrong (loss not
-decreasing at all, a shape-mismatch error, NaN losses) rather than
-waiting for the whole run to finish.
+The script loads the tuned thresholds, vocabulary config, and the saved
+train/val sequence, static-feature, and label arrays; builds the fusion
+model; trains with EarlyStopping on ``val_loss`` (patience 7,
+restore-best-weights, so the saved model is the best checkpoint);
+evaluates on validation only (ROC-AUC, F1, precision, recall, confusion
+matrix); and saves the trained model, the CNN encoder extracted as a
+standalone sub-model, and raw train/val prediction probabilities (for
+later risk-tier threshold calibration against validation).
 
 Usage:
     python app/classifier/train_fusion_model.py
@@ -89,11 +48,30 @@ EARLY_STOPPING_PATIENCE = 7
 
 
 def evaluate_binary_classifier(y_true, y_pred_proba, threshold: float = 0.5) -> dict:
-    """Same metric set the thesis used for its own reporting -- ROC-AUC
-    (threshold-independent ranking quality) plus precision/recall/F1 at
-    a fixed 0.5 threshold (the DEFAULT decision boundary; real
-    threshold calibration against our own data is Task 5's job, not
-    assumed here)."""
+    """Compute ROC-AUC plus precision/recall/F1 and a confusion matrix
+    at a fixed decision threshold.
+
+    Parameters
+    ----------
+    y_true : array-like (required)
+        True binary labels.
+    y_pred_proba : array-like (required)
+        Predicted probabilities of the positive (malicious) class.
+    threshold : float, optional (default 0.5)
+        Decision boundary applied to the probabilities.
+
+    Returns
+    -------
+    dict
+        ``{"roc_auc", "f1", "precision", "recall", "threshold",
+        "confusion_matrix": {"tn", "fp", "fn", "tp"}}``. ``roc_auc`` is
+        ``nan`` when it cannot be computed.
+
+    Example
+    -------
+    >>> evaluate_binary_classifier([0, 1, 1], [0.1, 0.9, 0.8])
+    {'roc_auc': 1.0, 'f1': 1.0, 'precision': 1.0, 'recall': 1.0, 'threshold': 0.5, 'confusion_matrix': {'tn': 1, 'fp': 0, 'fn': 0, 'tp': 2}}
+    """
     y_true = np.asarray(y_true).astype(int)
     y_pred_proba = np.asarray(y_pred_proba).astype(float).ravel()
 
@@ -116,6 +94,25 @@ def evaluate_binary_classifier(y_true, y_pred_proba, threshold: float = 0.5) -> 
 
 
 def print_evaluation(name: str, metrics: dict):
+    """Print a metrics dict from ``evaluate_binary_classifier`` in a
+    readable block.
+
+    Parameters
+    ----------
+    name : str (required)
+        A label for the evaluation, e.g. ``"VALIDATION"``.
+    metrics : dict (required)
+        The metrics dict to print.
+
+    Returns
+    -------
+    None
+        Writes to stdout only.
+
+    Example
+    -------
+    >>> print_evaluation("VALIDATION", metrics)
+    """
     cm = metrics["confusion_matrix"]
     print(f"\n--- {name} evaluation (threshold={metrics['threshold']}) ---")
     print(f"  ROC-AUC:   {metrics['roc_auc']:.4f}")
@@ -128,6 +125,21 @@ def print_evaluation(name: str, metrics: dict):
 
 
 def main():
+    """Train the fusion model, evaluate it on validation, and save the
+    model and prediction artifacts.
+
+    Returns
+    -------
+    None
+        Writes ``fusion_model.keras``,
+        ``cnn_encoder_extracted.keras``, ``train_predictions.csv`` and
+        ``val_predictions.csv`` to ``PROCESSED_DIR``. The test set is not
+        read.
+
+    Example
+    -------
+    >>> main()  # run as a script
+    """
     print(f"Loading tuned thresholds from: {THRESHOLDS_PATH}")
     with open(THRESHOLDS_PATH, "r") as f:
         thresholds = json.load(f)

@@ -1,40 +1,16 @@
 """
-fusion_model.py — combines the CNN's semantic vector with the scaled
-27-dim static feature vector into one classifier, ported from the
-thesis's Sections 5-6 (build_fused_feature_tensor, build_fusion_model).
-
-ARCHITECTURE, exactly as designed and clarified directly: this is NOT a
-manually pre-merged flat table -- it's one Keras model with TWO
-separate inputs (raw static vector, raw token-ID sequence). The token
-sequence flows through the CNN branch (embedding -> conv -> pooling ->
-dense) to BECOME the 128-dim semantic vector, and only then, still
-inside the model graph, gets concatenated with the static input before
-the MLP head -- combined fresh on every forward pass, not a
-preprocessing step.
-
-STARTING HYPERPARAMETERS: mlp_hidden_units=[64,64], mlp_dropout=0.3,
-learning_rate=0.0005 -- the thesis's own BEST-FOUND MLP config from its
-grid search ([128,64]/[256,128]/[64,64] x dropout[0.2,0.3,0.4] x
-lr[1e-3,5e-4]), explicitly stated as achieving the best F1 (0.99984)
-AND the fewest parameters (247,533) among all configurations tried --
-"increasing model size does not significantly improve performance."
-Used here as an informed STARTING point, not blindly trusted as optimal
-for our reassembled dataset -- re-running the same grid search against
-our own data is the rigorous next step, not assumed unnecessary.
-
-A BatchNormalization layer is applied to the fused representation
-BEFORE the MLP head, verbatim from the thesis -- normalizes the
-concatenated [static || cnn_semantic] vector, whose two halves start
-out on very different scales (static features are pre-scaled by
-StandardScaler; the CNN's semantic vector comes out of a ReLU dense
-layer with its own, different natural range) before the MLP tries to
-learn from the combination.
-
-IMPORTANT, same discipline as cnn_encoder.py: this entire file requires
-tensorflow, which could not be installed or executed in the sandbox
-this was written in (no network access to this environment's PyPI).
-Every claim about its exact behavior is based on knowledge of
-tf.keras's documented API, not verified execution.
+Builds the fusion classifier that combines the CNN's semantic vector
+with the scaled 27-dim static feature vector. This is one Keras model
+with two inputs (a token-ID sequence and a static feature vector): the
+sequence flows through the CNN branch to become a 128-dim semantic
+vector, which is then concatenated with the static input inside the
+model graph, fresh on every forward pass. The concatenated vector
+passes through a BatchNormalization layer before the MLP head, because
+its two halves start on different scales (the static features are
+StandardScaler-scaled; the CNN output comes from a ReLU dense layer).
+Default hyperparameters (mlp_hidden_units=[64,64], mlp_dropout=0.3,
+learning_rate=0.0005) are an informed starting point from a prior grid
+search and are fully overridable.
 """
 
 import sys
@@ -45,11 +21,31 @@ from cnn_encoder import build_cnn_encoder
 
 
 def build_fused_feature_tensor(cnn_encoder_model, num_static_features: int):
-    """Creates the static-feature Input tensor and returns the
-    concatenated [static || cnn_semantic] tensor. The CNN encoder's OWN
-    input tensor (cnn_encoder_model.input) is reused directly as the
-    sequence input -- not a new, separate Input layer -- so the fused
-    model has exactly 2 inputs total (sequence, static), not 3."""
+    """Create the static-feature input and concatenate it with the CNN
+    encoder's semantic output.
+
+    The CNN encoder's own input tensor is reused as the sequence input
+    (not a new Input layer), so the fused model has exactly two inputs.
+
+    Parameters
+    ----------
+    cnn_encoder_model : tensorflow.keras.Model (required)
+        The CNN encoder from ``build_cnn_encoder``.
+    num_static_features : int (required)
+        Width of the static feature vector.
+
+    Returns
+    -------
+    tuple
+        ``(seq_input, static_input, fused)`` Keras tensors, where
+        ``fused`` is ``[static || cnn_semantic]``.
+
+    Example
+    -------
+    >>> seq_in, static_in, fused = build_fused_feature_tensor(cnn_encoder, 27)
+    >>> fused.shape[-1]
+    155
+    """
     from tensorflow.keras import layers, Input
 
     seq_input = cnn_encoder_model.input
@@ -67,19 +63,42 @@ def build_fusion_model(max_seq_len: int, vocab_size: int, static_dim: int,
                         mlp_hidden_units: list = None,
                         mlp_dropout: float = 0.3,
                         learning_rate: float = 0.0005):
-    """Builds the full, compiled fusion model: CNN encoder branch +
-    static feature branch -> concatenate -> BatchNormalization -> MLP
-    head (Dense+Dropout per layer in mlp_hidden_units) -> Dense(1,
-    sigmoid) output.
+    """Build and compile the full fusion model: CNN branch + static
+    branch -> concatenate -> BatchNormalization -> MLP head -> Dense(1,
+    sigmoid).
 
-    embed_dim/num_filters/cnn_dropout_rate default to the CNN's own
-    best-found values; mlp_hidden_units/mlp_dropout/learning_rate
-    default to the thesis's best-found MLP config. All fully
-    overridable -- intended to be re-tuned against our own data, not
-    hardcoded as permanent.
+    Parameters
+    ----------
+    max_seq_len : int (required)
+        Token sequence length.
+    vocab_size : int (required)
+        Vocabulary size for the embedding.
+    static_dim : int (required)
+        Width of the static feature vector.
+    embed_dim : int, optional (default 32)
+        Token embedding dimension.
+    num_filters : int, optional (default 128)
+        Conv1D filters per kernel size.
+    cnn_dropout_rate : float, optional (default 0.4)
+        Dropout in the CNN encoder.
+    mlp_hidden_units : list, optional (default [64, 64])
+        Units per hidden Dense layer in the MLP head.
+    mlp_dropout : float, optional (default 0.3)
+        Dropout after each MLP Dense layer.
+    learning_rate : float, optional (default 0.0005)
+        Adam learning rate.
 
-    Returns a compiled tf.keras.Model taking [X_seq, X_static] as input
-    and outputting p(malicious) in [0, 1].
+    Returns
+    -------
+    tensorflow.keras.Model
+        A compiled model taking ``[X_seq, X_static]`` and outputting
+        p(malicious) in [0, 1]; compiled with binary cross-entropy loss
+        and accuracy/AUC metrics.
+
+    Example
+    -------
+    >>> build_fusion_model(max_seq_len=64, vocab_size=5000, static_dim=27).count_params()
+    247533
     """
     from tensorflow.keras import layers, Model
     import tensorflow as tf

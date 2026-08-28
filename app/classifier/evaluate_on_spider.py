@@ -1,23 +1,13 @@
 """
-evaluate_on_spider.py — the real, decisive out-of-distribution
-generalization check, ported from the thesis's own Spider-based FPR
-test (Section 9.6, where CNN-only got 75% accuracy / 2,707 false
-positives, while the fusion model reached 99.18% / 88 false positives).
-
-Loads the ALREADY-TRAINED fusion model plus the SAME vocab/scaler
-artifacts fit during training (never refit anything here -- Spider is
-purely evaluated against, never touched during training/tuning/fitting).
-Combines Spider's 3 files (test/train_others/train) into one pool and
-evaluates FALSE POSITIVE RATE specifically: every Spider query is
-genuinely, verifiably benign real SQL (Spider's entire purpose is
-mapping natural-language questions to correct, valid SQL against real
-databases), so there is no malicious class here at all -- the only
-meaningful question is how many of these legitimate queries get
-wrongly flagged.
-
-Deliberately run AFTER train_fusion_model.py, never before -- this
-script only evaluates whatever model is currently saved; it does not
-retrain anything itself.
+Out-of-distribution generalization check against the Spider benchmark.
+It loads the already-trained fusion model and the vocab/scaler
+artifacts fit during training (nothing is refit here), combines
+Spider's three files into one pool, and measures the false positive
+rate: every Spider query is verifiably benign real SQL, so the only
+possible error is a legitimate query being flagged as malicious. It
+writes the full per-query predictions to spider_predictions.csv (used
+later by the risk-tier calibration) and prints a sample of any false
+positives.
 
 Usage:
     python app/classifier/evaluate_on_spider.py
@@ -45,9 +35,20 @@ SPIDER_FILES = ["spider_test.json", "spider_train_others.json", "spider_train.js
 
 
 def load_spider_combined() -> pd.DataFrame:
-    """Combines all 3 Spider files into one dataframe. Every row is
-    genuinely, verifiably benign real SQL. db_id/source_file kept for
-    later diagnostic breakdowns, not used in scoring itself."""
+    """Load and concatenate the three Spider JSON files into one
+    DataFrame.
+
+    Returns
+    -------
+    pandas.DataFrame
+        Columns ``query`` (benign SQL), ``db_id`` and ``source_file``.
+        The latter two are kept for diagnostic breakdowns, not scoring.
+
+    Example
+    -------
+    >>> load_spider_combined().columns.tolist()
+    ['query', 'db_id', 'source_file']
+    """
     all_records = []
     for fname in SPIDER_FILES:
         path = os.path.join(RAW_DIR, fname)
@@ -61,6 +62,18 @@ def load_spider_combined() -> pd.DataFrame:
 
 
 def main():
+    """Score the Spider pool with the trained model, report the false
+    positive rate, and write ``spider_predictions.csv``.
+
+    Returns
+    -------
+    None
+        Prints the FPR summary and a sample of false positives.
+
+    Example
+    -------
+    >>> main()  # run as a script
+    """
     print("Loading and combining Spider files (test + train_others + train)...")
     spider_df = load_spider_combined()
     print(f"  Total Spider queries: {len(spider_df):,}")

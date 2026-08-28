@@ -1,58 +1,31 @@
 """
-Deterministic fast-path routing for retry decisions.
+Deterministic fast-path routing for retry decisions. It decides whether
+a flagged query has a mechanically clear response or genuinely needs the
+retry-decision agent, so that cases with an unambiguous answer are not
+routed through an LLM call.
 
-Not every FLAG needs the retry decision agent's judgment -- some cases
-have an unambiguous, mechanically-derivable correct response. Routing
-those through an LLM call would just add latency/cost around a decision
-a rule already makes reliably -- exactly the "using an agent just to
-rephrase a prompt" trap this project deliberately set out to avoid.
+Deterministic cases, handled here with no LLM call:
+  A. First attempt, plausibility near-miss the only contributing
+     detector -> retry, with guidance built from the detector's own
+     diagnostics (the hallucinated name and the real name it matched).
+  B. First attempt, schema_integrity the only contributing detector ->
+     retry, with guidance to add columns relevant to the original
+     question toward the report-like threshold.
+  C. First attempt, session_anomaly the only contributing detector and
+     driven purely by a rate spike -> escalate_to_human, since no query
+     rewrite changes a request rate.
+  D. retry_count at the hard cap -> abandon, unconditionally.
+  E. No SQL was generated (policy_verdict is None) -> retry with generic
+     guidance, bounded by the same MAX_RETRIES as every other case.
+  F. The classifier's action is "needs_review" -> always the agentic
+     path, checked before A/B/C, because an elevated threat score is a
+     separate signal that must be weighed together with the policy
+     verdict.
 
-This module decides: does THIS specific flagged query have a
-mechanically clear response, or does it genuinely need reasoning?
-
-DETERMINISTIC cases (handled here, no LLM call):
-  A. First attempt, plausibility near-miss is the ONLY contributing
-     detector -> retry, with guidance built directly from the
-     detector's own diagnostics. We already know exactly what's wrong
-     (the hallucinated name) and exactly the fix (the real name it
-     matched) -- no judgment required, not even for the guidance text.
-  B. First attempt, schema_integrity is the ONLY contributing detector
-     -> retry, with guidance to add columns genuinely relevant to the
-     ORIGINAL question (never arbitrary ones) toward the report-like
-     threshold. An earlier version's guidance said "add more columns"
-     with no relevance constraint, which invited padding with
-     irrelevant data -- the fix was correcting the guidance's wording,
-     not removing the deterministic rule itself.
-  C. First attempt, session_anomaly is the ONLY contributing detector,
-     driven PURELY by a rate spike (not table/operation novelty) ->
-     escalate_to_human. No query rewrite can change a request rate;
-     retrying would be nonsensical.
-  D. retry_count has reached the hard cap -> abandon, unconditionally.
-     Safety net against infinite loops, regardless of anything else.
-  E. No SQL was generated at all (policy_verdict is None) -> retry with
-     generic guidance, bounded by the SAME MAX_RETRIES as everything
-     else. Shares one retry mechanism with the guardrail-flag path
-     rather than a separate, independently-bounded one.
-  F. (Task 5) The ML classifier's threat_prob crossed the calibrated
-     risk_tier_threshold, action == "needs_review" -- this ALWAYS forces
-     the agentic path, regardless of what policy_verdict alone would
-     have resolved deterministically (even a case Rules A/B/C would
-     otherwise handle cleanly). A high threat_prob is precisely the
-     situation that needs BOTH signals weighed together, which by
-     definition isn't something a rule that only knows about ONE of
-     them (policy_verdict) can mechanically resolve alone.
-
-AGENTIC cases (needs the retry_decision_agent node):
-  - Multiple detectors contributed at once -- no clean 1-to-1 mapping;
-    genuinely requires weighing which concern dominates.
-  - A single contributor that ISN'T mechanically resolvable
-    (provenance_novelty alone, or session_anomaly driven by table/
-    operation novelty rather than pure rate) -- "is this legitimately
-    new access, or actually concerning" needs judgment.
-  - retry_count >= 1 (a SECOND+ attempt) -- recognizing whether
-    repeated failures are converging or thrashing requires reading
-    what actually happened across attempts, not just counting them.
-  - (Task 5) classifier_result["action"] == "needs_review" -- see Rule F.
+Everything else -- multiple contributing detectors, a single
+non-mechanical contributor (provenance novelty, or session anomaly from
+table/operation novelty), or any second-or-later attempt -- returns
+``{"handled": False}`` for the retry-decision agent.
 """
 
 MAX_RETRIES = 2
@@ -60,6 +33,26 @@ FLAG_SCORE_THRESHOLD = 0.7
 
 
 def _contributing_detectors(policy_verdict: dict) -> dict:
+    """Report which flag-level detectors contributed to a FLAG verdict.
+
+    Parameters
+    ----------
+    policy_verdict : dict (required)
+        An ``evaluate_query`` verdict with ``detector_results`` and
+        ``scores``.
+
+    Returns
+    -------
+    dict
+        ``{"plausibility": bool, "schema_integrity": bool,
+        "provenance_novelty": bool, "session_anomaly": bool}``, each True
+        when that detector flagged or crossed ``FLAG_SCORE_THRESHOLD``.
+
+    Example
+    -------
+    >>> _contributing_detectors({"detector_results": {"plausibility": {"action": "flag"}}, "scores": {}})
+    {'plausibility': True, 'schema_integrity': False, 'provenance_novelty': False, 'session_anomaly': False}
+    """
     detector_results = policy_verdict.get("detector_results", {})
     scores = policy_verdict.get("scores", {})
 
@@ -72,6 +65,25 @@ def _contributing_detectors(policy_verdict: dict) -> dict:
 
 
 def _is_pure_rate_spike(policy_verdict: dict) -> bool:
+    """Report whether a session-anomaly flag is driven only by request
+    rate, with no table or operation novelty.
+
+    Parameters
+    ----------
+    policy_verdict : dict (required)
+        An ``evaluate_query`` verdict.
+
+    Returns
+    -------
+    bool
+        ``True`` when ``rate_anomaly_score > 0`` while both
+        ``table_novelty`` and ``operation_novelty`` are 0.
+
+    Example
+    -------
+    >>> _is_pure_rate_spike({"detector_results": {"session_anomaly": {"rate_anomaly_score": 0.8, "table_novelty": 0, "operation_novelty": 0}}})
+    True
+    """
     sa = policy_verdict.get("detector_results", {}).get("session_anomaly", {})
     return (
         sa.get("rate_anomaly_score", 0) > 0
@@ -81,6 +93,27 @@ def _is_pure_rate_spike(policy_verdict: dict) -> bool:
 
 
 def _build_plausibility_guidance(policy_verdict: dict) -> str:
+    """Build retry guidance text from a plausibility detector's near-miss
+    diagnostics.
+
+    Parameters
+    ----------
+    policy_verdict : dict (required)
+        An ``evaluate_query`` verdict whose plausibility diagnostics
+        contain ``near_miss_tables`` / ``near_miss_columns`` and the
+        corresponding similarity details.
+
+    Returns
+    -------
+    str
+        A "Correct the following and retry: ..." sentence naming each
+        hallucinated name and the real name it should be.
+
+    Example
+    -------
+    >>> _build_plausibility_guidance(verdict)
+    "Correct the following and retry: table 'loan' does not exist -- use 'loans' instead."
+    """
     diag = policy_verdict["detector_results"]["plausibility"]["diagnostics"]
     corrections = []
 
@@ -100,21 +133,32 @@ def _build_plausibility_guidance(policy_verdict: dict) -> str:
 
 
 def route_retry_decision(policy_verdict: dict | None, retry_count: int, classifier_result: dict | None = None) -> dict:
-    """Returns either:
-      {"handled": True, "decision": {...}}   -- resolved deterministically
-      {"handled": False}                      -- needs the retry_decision_agent
+    """Decide whether a retry situation can be resolved deterministically.
 
-    policy_verdict may be None -- this means SQL generation itself
-    returned nothing (not a guardrail flag). Handled with the SAME
-    MAX_RETRIES bound as every other case, not a separate ad-hoc limit
-    (an earlier version used a second, independently-hardcoded retry
-    count for this specific case, which was a real inconsistency --
-    two different bounds for conceptually the same kind of decision).
+    Parameters
+    ----------
+    policy_verdict : dict | None (required)
+        The ``evaluate_query`` verdict, or ``None`` when SQL generation
+        returned nothing at all (rule E).
+    retry_count : int (required)
+        Number of retries already made; at ``MAX_RETRIES`` the result is
+        always "abandon" (rule D).
+    classifier_result : dict | None, optional (default None)
+        The classifier score; when its ``action`` is ``"needs_review"``
+        the agentic path is forced (rule F). Omit when the classifier
+        never ran.
 
-    classifier_result is optional (defaults to None) -- callers from
-    before Task 5, or any path where the classifier genuinely never
-    ran (e.g. policy_verdict is None, meaning classifier_scoring_node
-    never got reached either), can omit it without breaking anything.
+    Returns
+    -------
+    dict
+        ``{"handled": True, "decision": {...}}`` when a rule resolves it,
+        where ``decision`` has ``action`` / ``guidance`` / ``reasoning``
+        / ``source``; otherwise ``{"handled": False}``.
+
+    Example
+    -------
+    >>> route_retry_decision(None, 0)
+    {'handled': True, 'decision': {'action': 'retry', ..., 'source': 'deterministic_rule_E_no_sql_generated'}}
     """
     if retry_count >= MAX_RETRIES:
         return {
@@ -145,14 +189,10 @@ def route_retry_decision(policy_verdict: dict | None, retry_count: int, classifi
             },
         }
 
-    # Rule F (Task 5): a genuinely high threat_prob ALWAYS needs the
-    # agent's judgment, regardless of what policy_verdict alone would
-    # have resolved deterministically -- checked BEFORE Rules A/B/C so
-    # it can preempt what would otherwise be a clean single-contributor
-    # resolution. Deliberately unconditional on num_contributors: the
-    # whole point of this rule is that a high classifier score is a
-    # SEPARATE signal from policy_verdict's own detector count, not
-    # something folded into that count.
+    # Rule F: a "needs_review" classifier action always forces the
+    # agentic path. Checked before rules A/B/C so it preempts a clean
+    # single-contributor resolution, and unconditional on the detector
+    # count because the classifier score is a separate signal.
     if classifier_result and classifier_result.get("action") == "needs_review":
         return {"handled": False}
 

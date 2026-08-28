@@ -1,18 +1,12 @@
 """
-Performance investigation for the 3 slow queries identified in
-app/pipeline.py's timing output.
-
-Uses EXPLAIN ANALYZE (MySQL 8+) rather than plain EXPLAIN -- plain EXPLAIN
-only shows the optimizer's ESTIMATED plan; EXPLAIN ANALYZE actually runs
-the query and reports real row counts and real timing per step, which is
-what we actually need to diagnose genuine slowness rather than guess at it.
-
-Also checks innodb_buffer_pool_size against actual table sizes -- if the
-buffer pool is smaller than the working set, queries fall back to disk
-I/O instead of memory, which would explain broad, general slowness
-rather than one specific query's plan being bad.
-
-Run as a diagnostic tool (root), not part of the application.
+Diagnostic for the slow demo queries seen in pipeline.py's timing
+output. It runs ``EXPLAIN ANALYZE`` (which actually executes each query
+and reports real per-step row counts and timing, unlike plain EXPLAIN)
+for a fixed set of queries, and compares ``innodb_buffer_pool_size``
+against the total table size, since a buffer pool smaller than the
+working set forces disk I/O and would explain broad slowness rather
+than one bad query plan. It connects as root and is not part of the
+application.
 
 Usage:
     python scripts/investigate_performance.py
@@ -52,6 +46,18 @@ QUERIES = {
 
 
 def get_root_connection():
+    """Open a root pymysql connection (DictCursor) to the configured
+    database.
+
+    Returns
+    -------
+    pymysql.connections.Connection
+        A connection as ``root`` to ``MYSQL_DATABASE``.
+
+    Example
+    -------
+    >>> conn = get_root_connection()
+    """
     return pymysql.connect(
         host=os.getenv("MYSQL_HOST", "127.0.0.1"),
         port=int(os.getenv("MYSQL_PORT", 3306)),
@@ -63,6 +69,18 @@ def get_root_connection():
 
 
 def main():
+    """Print the buffer-pool vs dataset-size comparison and an
+    ``EXPLAIN ANALYZE`` plan for each query in ``QUERIES``.
+
+    Returns
+    -------
+    None
+        Writes the diagnostics to stdout.
+
+    Example
+    -------
+    >>> main()  # run as a script
+    """
     conn = get_root_connection()
     try:
         with conn.cursor() as cur:
@@ -91,7 +109,7 @@ def main():
                 result = cur.fetchall()
                 for row in result:
                     # EXPLAIN ANALYZE returns one column (name varies by
-                    # MySQL version) containing the full tree-formatted plan.
+                    # MySQL version) holding the tree-formatted plan.
                     print(list(row.values())[0])
     finally:
         conn.close()

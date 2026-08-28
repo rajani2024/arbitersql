@@ -1,26 +1,44 @@
 """
-escalated_node — now a REAL pause, not a terminal message.
+The graph node that pauses execution for human review. It builds a
+review payload from State and calls LangGraph's ``interrupt()``, which
+suspends the graph until a human resolution resumes it. It reads
+``question``, ``sql``, ``role``, ``user_id`` and ``retry_decision`` from
+State and, only once resumed, writes ``final_status`` and
+``final_message``.
 
-Reads from State: question, sql, role, user_id, retry_decision
-Writes to State: final_status, final_message (only once actually resumed)
-
-Design note, learned directly from the toy proof
-(scripts/test_interrupt_mechanism.py): everything BEFORE the interrupt()
-call in a node re-runs every time this node is entered (both the
-original pause AND the eventual resume), because LangGraph cannot
-literally jump into the middle of a Python function -- it re-executes
-the node from the top, and interrupt() itself recognizes "we're
-resuming this specific pause point" rather than pausing again.
-Consequently: everything before interrupt() here is read-only (just
-building a payload from State) -- no side effects, safe to run twice.
-Only the code AFTER interrupt() -- which only ever runs once, on the
-real resume -- produces the actual final outcome.
+LangGraph re-executes a node from the top on resume rather than jumping
+into the middle of the function, so everything before ``interrupt()``
+runs on both the pause and the resume and must stay side-effect free
+(here it only reads State); only the code after ``interrupt()`` runs
+once, on the resume, and produces the final outcome.
 """
 
 from langgraph.types import interrupt
 
 
 def escalated_node(state: dict) -> dict:
+    """Pause the graph for human review and, on resume, record the
+    reviewer's decision.
+
+    Parameters
+    ----------
+    state : dict (required)
+        The current graph State. Reads ``question``, ``sql``, ``role``,
+        ``user_id`` and ``retry_decision``.
+
+    Returns
+    -------
+    dict
+        On resume, a State update with ``final_status``
+        (``"approved_by_human"`` or ``"rejected_by_human"``) and
+        ``final_message``. While paused the node yields an
+        ``interrupt`` rather than returning.
+
+    Example
+    -------
+    >>> escalated_node(state)  # resumed with {"approved": True, "reviewer_note": "ok"}
+    {'final_status': 'approved_by_human', 'final_message': 'Query approved by human reviewer: ok'}
+    """
     review_payload = {
         "question": state["question"],
         "sql": state["sql"],

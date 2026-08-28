@@ -1,9 +1,8 @@
 """
-Utility: inspect the contents of the Chroma vector store.
-
-Not part of the application itself -- a debugging/exploration tool,
-same spirit as using MySQL Workbench to browse MySQL, just for the
-vector database instead.
+Debugging utility that prints the contents of the Chroma schema-index
+vector store: every collection, its item count, and each item's id,
+metadata, and document text. It is an exploration tool, not part of the
+application.
 
 Usage:
     python scripts/inspect_vector_store.py
@@ -15,6 +14,18 @@ VECTOR_STORE_DIR = "vector_store/schema_index"
 
 
 def main():
+    """Print every collection in the vector store and each item's id,
+    metadata, and document.
+
+    Returns
+    -------
+    None
+        Writes to stdout only.
+
+    Example
+    -------
+    >>> main()  # run as a script
+    """
     client = chromadb.PersistentClient(path=VECTOR_STORE_DIR)
 
     collections = client.list_collections()
@@ -27,8 +38,8 @@ def main():
         count = collection.count()
         print(f"\nCollection '{c.name}': {count} items")
 
-        # Pull everything back (fine at our scale -- 5 items; would use
-        # pagination/limit for a large collection).
+        # Pull everything back; fine at this scale, would paginate for a
+        # large collection.
         data = collection.get(include=["documents", "metadatas"])
         for id_, doc, meta in zip(data["ids"], data["documents"], data["metadatas"]):
             print(f"\n  id: {id_}")

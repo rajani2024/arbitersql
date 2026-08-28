@@ -1,12 +1,10 @@
 """
-Regression tests for schema_integrity.compute_schema_integrity() and its
-deviation_score gradient.
-
-Data-driven by design: each test case is a plain record (query + what's
-expected of it), and every record's actual computed output is printed
-alongside the verdict -- so results are directly inspectable (the real
-SQL, the real deviation_score, the real reason) rather than hidden behind
-opaque test-function names you'd have to go read the code to understand.
+Regression tests for schema_integrity.compute_schema_integrity() and
+its ``deviation_score`` gradient. Each case is a data record (query plus
+a check predicate); every case's real computed output is printed
+alongside its PASS/FAIL verdict, and a final check confirms the
+deviation score is non-increasing as the column count rises toward the
+report-like threshold. Exits non-zero if any case fails.
 
 Usage:
     python scripts/test_schema_integrity_deviation_score.py
@@ -23,6 +21,23 @@ from schema_integrity import compute_schema_integrity
 
 
 def run(sql: str) -> dict:
+    """Parse a query and compute its schema-integrity result.
+
+    Parameters
+    ----------
+    sql : str (required)
+        The SQL to evaluate.
+
+    Returns
+    -------
+    dict
+        The ``compute_schema_integrity`` result.
+
+    Example
+    -------
+    >>> run("SELECT role, COUNT(*) FROM bank_employees GROUP BY role;")["flagged"]
+    False
+    """
     return compute_schema_integrity(parse_query(sql))
 
 
@@ -81,6 +96,19 @@ TEST_CASES = [
 
 
 def main():
+    """Run every case in ``TEST_CASES`` plus the gradient check and exit
+    with the failure count.
+
+    Returns
+    -------
+    None
+        Prints each case's record and verdict, then calls
+        ``sys.exit`` (1 if any failure, else 0).
+
+    Example
+    -------
+    >>> main()  # run as a script
+    """
     passed, failed = 0, 0
     gradient_scores = []
 

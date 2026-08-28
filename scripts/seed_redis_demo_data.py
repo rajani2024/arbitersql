@@ -1,19 +1,12 @@
 """
-Seeds realistic, substantial simulated query history into Redis for one
-demo user per role -- so the provenance novelty and session anomaly
-detectors have real data to score against, instead of always hitting
-the cold-start case.
-
-Not a handful of toy records: each demo user gets ~30 simulated days of
-history at a realistic daily query rate for their role (roughly 120-250
-events per user), with a distinct, role-appropriate access pattern (a
-teller's history looks nothing like a loan officer's). This matters --
-a novel deviation (e.g. a teller suddenly touching credit_profile) can
-only be meaningfully detected as novel against a real baseline, not an
-almost-empty one.
-
-Reproducible: seeded with a fixed random seed, and each user's prior
-data is cleared before reseeding, so reruns produce consistent results.
+Seeds simulated query history into Redis for one demo user per role, so
+the provenance-novelty and session-anomaly detectors have a real
+baseline to score against instead of always hitting the cold-start
+case. Each demo user gets ~30 simulated days of history at a realistic
+daily rate, with a distinct role-appropriate access pattern, so a novel
+deviation can be detected against a substantial baseline. It is
+reproducible: a fixed random seed, and each user's prior data is
+cleared before reseeding.
 
 Usage:
     python scripts/seed_redis_demo_data.py
@@ -65,6 +58,27 @@ DEMO_USERS = {
 
 
 def weighted_tables(table_weights: dict, n: int) -> list[str]:
+    """Pick up to ``n`` distinct tables at random, weighted by a table's
+    relative frequency for the user's role.
+
+    Parameters
+    ----------
+    table_weights : dict (required)
+        Table name -> relative weight.
+    n : int (required)
+        Number of picks to attempt; the result is de-duplicated, so it
+        may be smaller, and is capped at the number of tables.
+
+    Returns
+    -------
+    list[str]
+        The distinct table names picked.
+
+    Example
+    -------
+    >>> weighted_tables({"customers": 5, "loans": 4}, 2)
+    ['customers', 'loans']
+    """
     tables = list(table_weights.keys())
     weights = list(table_weights.values())
     k = min(n, len(tables))
@@ -72,12 +86,50 @@ def weighted_tables(table_weights: dict, n: int) -> list[str]:
 
 
 def weighted_operation(operations: dict) -> str:
+    """Pick one operation at random, weighted by the user's role mix.
+
+    Parameters
+    ----------
+    operations : dict (required)
+        Operation name -> weight, e.g. ``{"SELECT": 0.8, "UPDATE": 0.2}``.
+
+    Returns
+    -------
+    str
+        The chosen operation.
+
+    Example
+    -------
+    >>> weighted_operation({"SELECT": 1.0})
+    'SELECT'
+    """
     ops = list(operations.keys())
     weights = list(operations.values())
     return random.choices(ops, weights=weights, k=1)[0]
 
 
 def seed_user(user_id: str, config: dict) -> int:
+    """Clear a demo user's history and seed ``DAYS_OF_HISTORY`` days of
+    simulated query events and tag-vector updates.
+
+    Parameters
+    ----------
+    user_id : str (required)
+        The demo user id to seed.
+    config : dict (required)
+        The user's profile from ``DEMO_USERS`` (``table_weights``,
+        ``operations``, ``events_per_day_avg``).
+
+    Returns
+    -------
+    int
+        The total number of events seeded.
+
+    Example
+    -------
+    >>> seed_user("teller_demo_1", DEMO_USERS["teller_demo_1"])
+    241
+    """
     clear_user_data(user_id)
     total_events = 0
 
@@ -106,6 +158,18 @@ def seed_user(user_id: str, config: dict) -> int:
 
 
 def main():
+    """Seed every user in ``DEMO_USERS`` and print an events-per-user
+    summary.
+
+    Returns
+    -------
+    None
+        Writes to Redis and prints progress.
+
+    Example
+    -------
+    >>> main()  # run as a script
+    """
     print(f"Seeding {DAYS_OF_HISTORY} days of simulated history for {len(DEMO_USERS)} demo users...\n")
     for user_id, config in DEMO_USERS.items():
         count = seed_user(user_id, config)

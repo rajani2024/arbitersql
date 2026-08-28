@@ -1,11 +1,11 @@
 """
-Part 2 of 2 -- run this as a COMPLETELY SEPARATE process, after part 1
-has already exited. This process has no shared memory with part 1 at
-all -- if this correctly resumes using only the thread_id, that's real
-proof the pause survived a genuine process boundary, not just resuming
-within one continuous script.
+Part 2 of 2: run as a completely separate process after part 1 has
+exited. It rebuilds the same two-node graph, reconnects to Redis, finds
+the paused state by thread id alone, resumes it with a simulated human
+decision, and asserts the state continued from the interrupt point --
+proving the pause survived a real process boundary.
 
-Usage (after running part1 first, and letting it fully exit):
+Usage (after running part 1 and letting it fully exit):
     python scripts/test_redis_checkpoint_part2_resume.py
 """
 
@@ -24,11 +24,47 @@ class ToyState(TypedDict):
 
 
 def node_a(state: dict) -> dict:
+    """First toy node: set ``value`` to a fixed marker.
+
+    Parameters
+    ----------
+    state : dict (required)
+        The toy graph state.
+
+    Returns
+    -------
+    dict
+        ``{"value": "from_a"}``.
+
+    Example
+    -------
+    >>> node_a({"value": "start"})
+    {'value': 'from_a'}
+    """
     print("  [node_a] running...")
     return {"value": "from_a"}
 
 
 def node_b_with_interrupt(state: dict) -> dict:
+    """Second toy node: pause via ``interrupt()`` and, on resume, fold
+    the human response into ``value``.
+
+    Parameters
+    ----------
+    state : dict (required)
+        The toy graph state.
+
+    Returns
+    -------
+    dict
+        On resume, ``{"value": f"{state['value']}_and_{human_input}"}``;
+        while paused the node yields an interrupt.
+
+    Example
+    -------
+    >>> node_b_with_interrupt({"value": "from_a"})  # resumed with "APPROVED_FROM_FRESH_PROCESS"
+    {'value': 'from_a_and_APPROVED_FROM_FRESH_PROCESS'}
+    """
     print("  [node_b] about to call interrupt() -- execution pauses HERE")
     human_input = interrupt({"question": "Do you approve?", "current_value": state["value"]})
     print(f"  [node_b] RESUMED -- human_input={human_input!r}")

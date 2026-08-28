@@ -1,14 +1,11 @@
 """
-cost_rejected_node — terminal handler for a catastrophic cost verdict.
-Unlike a security rejection, this is never followed by a retry -- an
-unconditioned cross-join isn't something a rewrite fixes automatically
-and safely; it needs a human to look at what the question actually
-needed.
-
-Reads from State: cost_check_result, user_id
-Writes to State: final_status, final_message
-
-Also records this rejection into the Task 3 rejection-pattern tracker.
+The terminal graph node for a catastrophic cost verdict. It is never
+followed by a retry, since a query that expensive (typically an
+unconditioned cross-join) is not something a rewrite fixes
+automatically and safely. It sets ``final_status`` and
+``final_message`` from the cost verdict's reason and records the
+rejection into the rejection-pattern tracker. It reads
+``cost_check_result`` and ``user_id`` from State.
 """
 
 import sys
@@ -20,6 +17,26 @@ from rejection_pattern import record_and_evaluate_rejection
 
 
 def cost_rejected_node(state: dict) -> dict:
+    """Finalize a cost-rejected query and record it in the
+    rejection-pattern tracker.
+
+    Parameters
+    ----------
+    state : dict (required)
+        The current graph State. Reads ``cost_check_result`` and
+        ``user_id``.
+
+    Returns
+    -------
+    dict
+        A State update with ``final_status`` ``"rejected_cost"``,
+        ``final_message`` and ``rejection_pattern_result``.
+
+    Example
+    -------
+    >>> cost_rejected_node({"user_id": "admin_demo_1", "cost_check_result": {"action": "catastrophic", "reason": "Estimated query cost ... exceeds the catastrophic threshold ...", "query_cost": 2.1e12}})
+    {'final_status': 'rejected_cost', 'final_message': 'Query rejected: ...', 'rejection_pattern_result': {...}}
+    """
     reason = state["cost_check_result"]["reason"]
 
     pattern_result = record_and_evaluate_rejection(

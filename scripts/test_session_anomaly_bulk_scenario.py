@@ -1,14 +1,11 @@
 """
-Dedicated scenario: simulates a live BULK REQUEST BURST for a demo user,
-proving session_anomaly's rate-spike detection actually fires on real
-injected traffic -- not just synthetic pure-logic data. None of the
-other test files exercise this specifically (the seeded 30-day baseline
-history has no genuine in-window spike by design).
-
-Uses a SEPARATE demo user ("teller_demo_burst"), not teller_demo_1 --
-keeps these Redis writes from disturbing the baseline state
-test_behavioral_detectors.py and context_policy_engine.py expect
-teller_demo_1 to be in.
+Scenario test that seeds a normal teller baseline for a dedicated demo
+user, injects a live burst of rapid queries, and checks that
+session_anomaly's rate-spike score goes from 0.0 before the burst to a
+real spike during it. It also prints the full Context Policy Engine
+verdict for a during-burst query. It uses a separate user
+(``teller_demo_burst``) so it does not disturb the baseline state other
+tests expect ``teller_demo_1`` to have.
 
 Usage:
     python scripts/test_session_anomaly_bulk_scenario.py
@@ -34,6 +31,18 @@ BURST_INTERVAL_SECONDS = 90
 
 
 def seed_normal_baseline() -> int:
+    """Seed the burst user with a normal teller history.
+
+    Returns
+    -------
+    int
+        The number of baseline events seeded.
+
+    Example
+    -------
+    >>> seed_normal_baseline()
+    238
+    """
     config = DEMO_USERS["teller_demo_1"]
     count = seed_user(BURST_USER, config)
     print(f"Seeded {count} baseline events for '{BURST_USER}' (normal teller pattern).")
@@ -41,6 +50,23 @@ def seed_normal_baseline() -> int:
 
 
 def simulate_burst(after_ts: int):
+    """Inject ``BURST_EVENT_COUNT`` rapid query events for the burst
+    user, starting just after ``after_ts``.
+
+    Parameters
+    ----------
+    after_ts : int (required)
+        Unix timestamp the burst starts just after.
+
+    Returns
+    -------
+    None
+        Writes query events and tag-vector updates to Redis.
+
+    Example
+    -------
+    >>> simulate_burst(get_latest_event_ts("teller_demo_burst"))
+    """
     for i in range(BURST_EVENT_COUNT):
         event_ts = after_ts + 60 + i * BURST_INTERVAL_SECONDS
         record_query_event(BURST_USER, tables=["loans"], ops=["SELECT"], ts=event_ts)
@@ -51,6 +77,19 @@ def simulate_burst(after_ts: int):
 
 
 def main():
+    """Run the baseline-then-burst scenario and print a PASS/FAIL sanity
+    check on the rate-anomaly score.
+
+    Returns
+    -------
+    None
+        Writes to Redis and prints the before/during results and
+        verdict.
+
+    Example
+    -------
+    >>> main()  # run as a script
+    """
     print("=== Setup: normal baseline, then inject a live bulk request burst ===\n")
     clear_user_data(BURST_USER)
     seed_normal_baseline()

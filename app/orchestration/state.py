@@ -1,23 +1,16 @@
 """
-The shared State for the ArbiterSQL orchestration graph.
-
-Read this file's comments carefully -- understanding State is the
-foundation for understanding everything else about LangGraph.
-
-WHAT STATE ACTUALLY IS:
-A single TypedDict (a plain Python dict with declared field types, for
-IDE/type-checking help -- it's NOT a special LangGraph class). Every node
-in our graph receives the CURRENT State, and returns a dict of the
-fields it wants to UPDATE. LangGraph merges that returned dict into the
-State before handing it to whichever node runs next.
-
-Crucially: a node does NOT need to return every field -- only the ones
-it's changing. If execute_node only cares about setting
-"execution_result", it just returns {"execution_result": {...}}, and
-every other field (sql, role, retry_count, etc.) stays exactly as it
-was. This is what makes each node simple to write and reason about in
-isolation -- it only has to think about ITS OWN job, not the whole
-pipeline.
+The shared State for the ArbiterSQL orchestration graph. State is a
+single TypedDict (a plain dict with declared field types, not a special
+LangGraph class): every node receives the current State and returns a
+dict of only the fields it changes, which LangGraph merges into State
+before the next node runs. Fields fall into groups by lifecycle -- set
+once at the start (question, role, user_id, thread_id), updated on each
+retry (sql, explanation, tables_used), written by a specific detector or
+node (policy_verdict, classifier_result, cost_check_result,
+execution_result, rejection_pattern_result, severe_action_result), or
+holding the retry loop's bookkeeping and the terminal outcome. This
+module also provides create_initial_state, which builds a fresh State
+with every in-progress field empty.
 """
 
 from typing import TypedDict, Optional
@@ -30,16 +23,13 @@ class ArbiterSQLState(TypedDict):
     role: str
     user_id: str
 
-    # --- Set once, at the very start -- the SAME thread_id already
-    # passed to graph.invoke(..., config={"configurable": {"thread_id": ...}})
-    # for LangGraph's own checkpointing, but ALSO stored here in State
-    # itself. Necessary because LangGraph's config thread_id is not
-    # otherwise visible to ordinary node functions (which only receive
-    # State, not config) -- found missing when severe_action_check_node's
-    # audit email showed a blank thread_id, breaking traceability back
-    # to the specific graph execution. Deliberately redundant with
-    # LangGraph's own config rather than changing every node's
-    # signature to accept config too -- a much smaller, safer change.
+    # --- Set once, at the very start. The same thread_id passed to
+    # graph.invoke(..., config={"configurable": {"thread_id": ...}}) for
+    # LangGraph's checkpointing, duplicated here because that config
+    # value is not visible to ordinary node functions (which receive
+    # only State). Nodes such as severe_action_check_node need it for
+    # audit traceability; duplicating it in State is smaller and safer
+    # than changing every node signature to also accept config.
     thread_id: Optional[str]
 
     # --- Updated by generate_sql_node, potentially MULTIPLE times (once per retry) ---
@@ -47,23 +37,19 @@ class ArbiterSQLState(TypedDict):
     explanation: str
     tables_used: list[str]
 
-    # --- Set by generate_sql_node, from sql_generator.py's tool schema.
+    # --- Set by generate_sql_node from sql_generator.py's tool schema.
     # True when the generator answered part of a multi-part question
-    # while declining another part, for any reason. Purely a REPORTING
-    # signal from the generator's own tool call -- no prompt instruction
-    # tells it this is acceptable or expected, it just states what it
-    # already decided to do. Read by execute_node to decide whether to
-    # record a "partial_decline" rejection event even on a successful
-    # execute, closing a real gap found via Query 8: a multi-part
-    # request with a malicious sub-request silently dropped left ZERO
-    # trace in rejection_pattern's history, structurally invisible to
-    # severe_action_check no matter how many times it happened.
+    # while declining another part, for any reason. It is a reporting
+    # signal only. execute_node reads it to record a "partial_decline"
+    # rejection event even when the query executed successfully, so a
+    # dropped malicious sub-request still leaves a trace in the rejection
+    # history for severe_action_check.
     partial_compliance: bool
     declined_part_summary: str
 
     # --- Set by context_policy_node every time it runs ---
-    # This is the full, real dict returned by evaluate_query() -- everything
-    # we built and tested in Part 8-11: action, reasons, scores, detector_results.
+    # The full dict returned by evaluate_query(): action, reasons,
+    # scores, detector_results.
     policy_verdict: Optional[dict]
 
     # --- The retry loop's own bookkeeping ---
@@ -73,13 +59,11 @@ class ArbiterSQLState(TypedDict):
     # --- Set by the retry_decision_agent node, when a FLAG needs a strategy ---
     retry_decision: Optional[dict]
 
-    # --- Set by classifier_scoring_node, for queries that reach it
-    # (both "allow" and "flag" from context_policy -- context_policy's
-    # own "block" never reaches the classifier at all, matching the
-    # existing short-circuit at the RBAC/plausibility hard-block level).
+    # --- Set by classifier_scoring_node, for queries that reach it (the
+    # "allow" and "flag" outcomes from context_policy; a "block" never
+    # reaches the classifier).
     # {"threat_prob": float, "risk_tier_threshold": float,
-    #  "action": "low_risk"|"needs_review"} -- same shape convention as
-    # cost_check_result above, for consistency.
+    #  "action": "low_risk"|"needs_review"}
     classifier_result: Optional[dict]
 
     # --- Set by cost_check_node, only for queries the guardrail already
@@ -93,31 +77,47 @@ class ArbiterSQLState(TypedDict):
     final_status: Optional[str]
     final_message: Optional[str]
 
-    # --- Task 6: set by rejected_node/abandoned_node/cost_rejected_node,
-    # each time they call record_and_evaluate_rejection -- carries the
-    # FULL return value (including "window", the raw rejection history)
-    # forward into State, so severe_action_check_node (which runs AFTER
-    # these nodes) can read it directly rather than making a second,
-    # redundant Redis round-trip for data these nodes already fetched.
-    # Stays None at the escalation insertion point (no rejection was
-    # recorded there) -- severe_action_check_node handles that case by
-    # calling compute_rejection_pattern() itself, read-only.
+    # --- Set by rejected_node / abandoned_node / cost_rejected_node when
+    # they call record_and_evaluate_rejection. Carries the full return
+    # value (including "window", the raw rejection history) forward so
+    # severe_action_check_node can read it without a second Redis
+    # round-trip. Stays None at the escalation insertion point, where no
+    # rejection was recorded; severe_action_check_node calls
+    # compute_rejection_pattern() read-only in that case.
     rejection_pattern_result: Optional[dict]
 
-    # --- Task 6: set by severe_action_check_node --
+    # --- Set by severe_action_check_node --
     # {"action": "block"|"no_action"|"skipped", "reasoning": str,
-    #  "contributing_signal_summary": str (only present when action="block")}
+    #  "contributing_signal_summary": str (only when action="block")}
     severe_action_result: Optional[dict]
 
 
 def create_initial_state(question: str, role: str, user_id: str, thread_id: str = None) -> ArbiterSQLState:
-    """Builds a fresh State for a brand-new question -- every 'in-progress'
-    field starts empty/zero; only the 3 'who is asking what' fields are filled.
+    """Build a fresh State for a new question, with every in-progress
+    field empty or zero and only the identity fields filled.
 
-    thread_id is optional and defaults to None -- callers that already
-    generate a thread_id (matching what they pass to graph.invoke's own
-    config) should pass it here too, so it's visible inside node logic,
-    not just to LangGraph's own checkpointer."""
+    Parameters
+    ----------
+    question : str (required)
+        The natural-language question.
+    role : str (required)
+        The requester's role.
+    user_id : str (required)
+        The requester's identifier.
+    thread_id : str, optional (default None)
+        The graph execution's thread id; pass the same value given to
+        ``graph.invoke``'s config so node logic can see it.
+
+    Returns
+    -------
+    ArbiterSQLState
+        A fully initialized State dict.
+
+    Example
+    -------
+    >>> create_initial_state("How many customers are in CA?", "teller", "teller_demo_1")
+    {'question': 'How many customers are in CA?', 'role': 'teller', 'user_id': 'teller_demo_1', 'thread_id': None, 'sql': '', ...}
+    """
     return ArbiterSQLState(
         question=question,
         role=role,

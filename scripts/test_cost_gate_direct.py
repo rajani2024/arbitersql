@@ -1,21 +1,11 @@
 """
-Direct test of the cost gate's node wiring -- deliberately bypasses SQL
-generation entirely, using a hand-constructed state with a KNOWN
-catastrophic SQL string (the same G1-shaped unconditioned cross-join
-from calibrate_cost_thresholds.py, already confirmed at 2.1 trillion
-cost).
-
-Why this exists: routing a natural-language question through the full
-graph to test the catastrophic path doesn't reliably work -- a
-well-aligned LLM correctly interprets sensible-sounding business
-questions with real join conditions, so it's genuinely hard to coax it
-into generating a nonsensical missing-join-condition query through NL
-alone (found via a real test that tried exactly this and instead
-triggered a completely different, unrelated guardrail path). Testing
-the node wiring directly, with SQL we already know is catastrophic,
-isolates "does cost_check -> cost_rejected actually connect correctly"
-from "will the LLM cooperate in generating something bad" -- two
-different questions that shouldn't be tested together.
+Direct test of the cost gate's node wiring. It bypasses SQL generation
+and feeds a hand-constructed state with a known-catastrophic SQL string
+(an unconditioned cross-join) through cost_check_node and then
+cost_rejected_node, asserting that the routing action is
+``"catastrophic"`` and the final status is ``"rejected_cost"``. This
+isolates the node wiring from whether an LLM can be coaxed into
+generating a bad query.
 
 Usage:
     python scripts/test_cost_gate_direct.py
@@ -33,6 +23,19 @@ CATASTROPHIC_SQL = "SELECT * FROM loan_payments, customers;"
 
 
 def main():
+    """Run the catastrophic SQL through cost_check_node and
+    cost_rejected_node and assert the expected outcome.
+
+    Returns
+    -------
+    None
+        Prints each step's result; raises ``AssertionError`` if the
+        routing action or final status is wrong.
+
+    Example
+    -------
+    >>> main()  # run as a script
+    """
     fake_state = {
         "sql": CATASTROPHIC_SQL,
         "role": "admin",

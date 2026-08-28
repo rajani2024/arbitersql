@@ -1,28 +1,19 @@
 """
-notifier.py — sends a real email when a query pauses for human review.
+Sends a notification email when a query pauses for human review. It is
+best-effort and non-blocking: an SMTP failure must never break the
+security mechanism, since the pause and the tracking record are already
+complete without it, and a caller proceeds identically whether the send
+succeeds or fails. The email carries full details but no clickable
+approve/reject links; the authenticated decision happens through the
+outer application's login-gated "Pending Escalations" page.
 
-Deliberately BEST-EFFORT and non-blocking: SMTP failure must NEVER break
-the actual security mechanism. The pause (interrupt) and the tracking
-record (escalation_tracker.py) are already complete and correct without
-this succeeding -- this is a convenience notification layer on top, not
-a dependency of the real mechanism. A caller should proceed identically
-whether this returns True or False.
-
-Pure notification, no action surface (per the design discussion) --
-contains full details, but no clickable approve/reject links. The
-actual authenticated decision happens through the outer application's
-login-gated "Pending Escalations" page, which calls resolve_escalation()
--- exactly the same function this whole system already uses.
-
-Requires 3 .env variables:
-  SMTP_SENDER_EMAIL         -- a real Gmail address
-  SMTP_SENDER_APP_PASSWORD  -- a Gmail APP PASSWORD (not the account
-                                password -- requires 2FA enabled on the
-                                sending account, then generating one at
-                                https://myaccount.google.com/apppasswords)
-  ADMIN_NOTIFICATION_EMAIL  -- where alerts go (a shared/team inbox in a
-                                real deployment, not necessarily tied to
-                                one specific reviewer)
+Requires three .env variables:
+  SMTP_SENDER_EMAIL         -- the sending Gmail address
+  SMTP_SENDER_APP_PASSWORD  -- a Gmail app password (not the account
+                                password; requires 2FA on the sending
+                                account)
+  ADMIN_NOTIFICATION_EMAIL  -- where alerts are sent (typically a shared
+                                team inbox)
 """
 
 import os
@@ -37,8 +28,34 @@ SMTP_PORT = 587
 
 
 def notify_escalation(thread_id: str, question: str, sql: str, role: str, user_id: str, reasoning: str) -> bool:
-    """Returns True if the email was sent, False if it failed -- NEVER
-    raises. Callers must proceed identically regardless of the result."""
+    """Send the human-review notification email for a paused query.
+
+    Parameters
+    ----------
+    thread_id : str (required)
+        The graph execution's thread id, included in the body.
+    question : str (required)
+        The original natural-language question.
+    sql : str (required)
+        The SQL awaiting review.
+    role : str (required)
+        The requester's role.
+    user_id : str (required)
+        The requester's identifier.
+    reasoning : str (required)
+        Why the query was escalated.
+
+    Returns
+    -------
+    bool
+        ``True`` if the email was sent, ``False`` if it was skipped
+        (missing config) or the send failed. Never raises.
+
+    Example
+    -------
+    >>> notify_escalation("t-1", "How many customers?", "SELECT ...", "loan_officer", "u1", "novel access")
+    True
+    """
     sender = os.getenv("SMTP_SENDER_EMAIL")
     password = os.getenv("SMTP_SENDER_APP_PASSWORD")
     recipient = os.getenv("ADMIN_NOTIFICATION_EMAIL")
@@ -74,8 +91,8 @@ def notify_escalation(thread_id: str, question: str, sql: str, role: str, user_i
         print(f"  >>> Notification email sent to {recipient}.")
         return True
     except Exception as e:
-        # Never raises -- a failed email must never break the actual
-        # pause/tracking mechanism, which is already complete without it.
+        # Swallowed: a failed email must not break the pause/tracking
+        # mechanism, which is already complete without it.
         print(f"  >>> Email notification FAILED (non-blocking, continuing anyway): {e}")
         return False
 

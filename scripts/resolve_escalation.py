@@ -1,19 +1,11 @@
 """
-resolve_escalation.py — the real entry point for "a human decided."
-
-Deliberately a SEPARATE file from graph.py. graph.py defines structure
-(nodes, edges, routing, the checkpointer); resolving a paused escalation
-is a genuinely different concern -- it happens asynchronously, possibly
-hours later, triggered by something entirely outside this process (an
-email approve/reject link -- see Task 2 -- a UI action, or, for now, a
-manual CLI run). Embedding that logic inside graph.py's own test block
-would blur a line that shouldn't be blurred.
-
-This imports the ALREADY-COMPILED `graph` object from graph.py -- since
-graph.py's checkpointer is Redis-backed, this works correctly even
-though this script has no memory of whatever process originally paused
-the execution (proven for real in
-scripts/test_redis_checkpoint_part2_resume.py).
+The entry point for resolving a paused human-review escalation. It is a
+separate script from graph.py because resolution happens asynchronously
+and out of process (an email link, a UI action, or a manual CLI run).
+It imports the already-compiled Redis-checkpointed ``graph`` object,
+resumes the paused thread with the human's decision, records a
+``human_rejected`` rejection event on a reject, and clears the tracking
+record.
 
 Usage:
     python scripts/resolve_escalation.py --thread-id <id> --approve
@@ -35,9 +27,38 @@ from rejection_pattern import record_and_evaluate_rejection
 
 
 def resolve_escalation(thread_id: str, approved: bool, reviewer_note: str = "") -> dict:
-    """Resumes a paused escalation with a human's real decision. Returns
-    the TRUE final state -- if approved, this continues all the way
-    through cost_check to actual execution, not just a status label."""
+    """Resume a paused escalation with a human's decision and return the
+    true final state.
+
+    An approval continues the graph through cost_check to real
+    execution; a rejection is recorded as a ``human_rejected`` rejection
+    event. The tracking record is cleared either way.
+
+    Parameters
+    ----------
+    thread_id : str (required)
+        The thread id that paused.
+    approved : bool (required)
+        ``True`` to approve, ``False`` to reject.
+    reviewer_note : str, optional (default "")
+        Free-text note; used as the rejection detail on a reject.
+
+    Returns
+    -------
+    dict
+        The graph's final state after resuming.
+
+    Raises
+    ------
+    ValueError
+        If the thread is not in the pending tracker, or has a tracking
+        record but no pending pause in the graph.
+
+    Example
+    -------
+    >>> resolve_escalation("t-1", approved=True)
+    {'final_status': 'executed', 'final_message': '...', ...}
+    """
     config = {"configurable": {"thread_id": thread_id}}
 
     pending_record = get_pending(thread_id)
@@ -60,9 +81,8 @@ def resolve_escalation(thread_id: str, approved: bool, reviewer_note: str = "") 
     print(f">>> Resuming with human decision: {decision_word}"
           + (f" -- {reviewer_note!r}" if reviewer_note else ""))
 
-    # Only a REJECTION is a rejection-pattern event -- an approval
-    # correctly leads to real execution, never recorded here (matching
-    # every other terminal point: only genuine rejections get recorded).
+    # Only a rejection is a rejection-pattern event; an approval leads to
+    # real execution and is not recorded here.
     if not approved:
         pattern_result = record_and_evaluate_rejection(
             user_id=pending_record.get("user_id", ""),

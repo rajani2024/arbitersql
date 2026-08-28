@@ -1,23 +1,15 @@
 """
-cost_estimator.py — runs EXPLAIN FORMAT=JSON against a candidate query
-and extracts the signals the cost gate will act on. Does NOT execute
-the query itself (plain EXPLAIN never runs the statement) -- this is a
-pure cost/plan ESTIMATE from MySQL's own optimizer, available before
-any real execution happens.
-
-Two kinds of signal, deliberately kept separate:
-  - query_cost: MySQL's own aggregate cost-model number (I/O + CPU
-    estimate across the whole plan). The primary numeric signal.
-  - Categorical red flags, independent of the cost number: a full table
-    scan (type: ALL) on a large table, or the plan needing "Using
-    filesort" / "Using temporary". These are worth triggering on
-    directly even if query_cost happens to land in a gray zone --
-    they're qualitatively different failure modes, not just "a bit
-    expensive."
-
-Connects using the SAME role-scoped credentials as execute_sql() --
-EXPLAIN doesn't modify anything, but there's no reason to use a more
-privileged connection than the query itself would use.
+Cost estimator for the cost gate: it runs EXPLAIN FORMAT=JSON against a
+candidate query and extracts the signals the gate acts on, without ever
+executing the query (plain EXPLAIN does not run the statement). The
+result is a pure plan estimate from MySQL's own optimizer, available
+before any real execution. Two kinds of signal are kept separate:
+query_cost, MySQL's aggregate I/O + CPU cost-model number, which is the
+primary numeric input to the accept/reject decision; and categorical
+plan flags (a full table scan on a large table, "Using filesort",
+"Using temporary"), which are computed for observability but are not
+used as decision triggers. EXPLAIN connects with the same role-scoped
+credentials execute_sql() would use for the query itself.
 """
 
 import sys
@@ -26,54 +18,55 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent))
 
-# NOT evidence-tuned, unlike CATASTROPHIC_COST_THRESHOLD (see
-# compute_cost_verdict() below) -- this is a guessed value ("500K rows
-# feels like a reasonable definition of 'large'"), never calibrated
-# against real data. It feeds ONLY into full_scan_on_large_table below,
-# which is deliberately NOT used to drive any decision -- real
-# calibration data showed it firing True on multiple clearly-legitimate
-# queries (a low-cardinality filter correctly makes MySQL prefer a full
-# scan over an index for this schema), so using it as a trigger would
-# reintroduce the same false-positive problem the cost-only gate design
-# was built to avoid. Kept purely for observability/debugging -- so a
-# human reviewing a cost_check_result can see WHY a query was expensive
-# (a full scan vs. an inefficient join), not to make the accept/reject
-# decision itself.
+# Row count above which a table is treated as "large" for the
+# full_scan_on_large_table plan flag. This is an uncalibrated estimate,
+# and the flag it feeds is reported for observability only, never used as
+# a decision trigger: on this schema a low-cardinality filter can
+# legitimately make MySQL prefer a full scan over an index, so triggering
+# on it would produce false positives.
 LARGE_TABLE_ROW_THRESHOLD = 500_000
 
-# Set from the COMPLETE real calibration data (scripts/calibrate_cost_thresholds.py),
-# revised once, based on evidence: an earlier version of this threshold
-# (10,000,000) was set before the full 20-query calibration run
-# completed, and would have wrongly rejected legitimate multi-table
-# joins as catastrophic -- a real 3-table join measured 14.5M, a 4-table
-# join measured 17.2M, both completely ordinary business questions.
-# The genuinely catastrophic case (an unconditioned cross-join) measured
-# 2.1 TRILLION -- five orders of magnitude above even the highest
-# legitimate join measured. This threshold sits with real margin on
-# both sides: ~6x above the highest legitimate cost seen, ~20,000x
-# below the actual catastrophic case.
+# Calibrated from scripts/calibrate_cost_thresholds.py against real
+# queries. It sits with wide margin on both sides: roughly 6x above the
+# most expensive legitimate multi-table join measured (~17M) and about
+# four orders of magnitude below the one genuinely catastrophic case
+# measured (an unconditioned cross-join, ~2.1 trillion).
 CATASTROPHIC_COST_THRESHOLD = 100_000_000
 
-# Deliberately NOT used as independent triggers, despite being computed --
-# real calibration data showed full_scan_on_large_table=True on multiple
-# clearly-legitimate queries (a low-cardinality filter on a multi-million
-# row table correctly makes MySQL prefer a full scan over an index).
-# Using it as a trigger would reintroduce the same false-positive problem
-# the cost-only design was built to avoid. uses_filesort/uses_temporary
-# never fired on any of the 20 calibration queries, so there's no
-# positive evidence they're safe triggers for this schema either --
-# kept in the result for observability, not used as a decision input.
+# full_scan_on_large_table, uses_filesort and uses_temporary are computed
+# and returned for observability but are not used as decision triggers:
+# the full-scan flag fired on legitimate queries during calibration, and
+# the filesort/temporary flags never fired at all, so there is no
+# evidence either way that they are safe triggers for this schema.
 
 
 def compute_cost_verdict(explain_result: dict) -> dict:
-    """Turns a raw explain_query() result into a clean ALLOW/CATASTROPHIC
-    verdict, using query_cost alone (see module-level comment for why).
+    """Turn a raw explain_query() result into an allow/catastrophic
+    verdict based on query_cost alone.
+
+    Parameters
+    ----------
+    explain_result : dict (required)
+        The dict returned by ``explain_query``, containing at least
+        ``error`` and ``query_cost``.
+
+    Returns
+    -------
+    dict
+        ``{"action": "allow"|"catastrophic", "reason": str | None,
+        "query_cost": float | None}``. ``"catastrophic"`` is returned
+        only when ``query_cost`` is known and at least
+        ``CATASTROPHIC_COST_THRESHOLD``; an EXPLAIN failure yields
+        ``"allow"`` with the error surfaced in ``reason``.
+
+    Example
+    -------
+    >>> compute_cost_verdict({"error": None, "query_cost": 2_100_000_000_000})
+    {'action': 'catastrophic', 'reason': 'Estimated query cost ...', 'query_cost': 2100000000000.0}
     """
     if explain_result["error"]:
-        # EXPLAIN itself failed -- fail safe by treating this like any
-        # other "we can't evaluate this" case elsewhere in the project:
-        # don't silently let it through, but don't hard-block either --
-        # surface it plainly so it's visible, not swallowed.
+        # EXPLAIN could not run. Surface the failure in the reason rather
+        # than silently allowing or hard-blocking an unevaluable query.
         return {
             "action": "allow", "reason": f"Cost check could not run: {explain_result['error']}",
             "query_cost": None,
@@ -93,15 +86,28 @@ def compute_cost_verdict(explain_result: dict) -> dict:
 
 
 def explain_query(sql: str, role: str) -> dict:
-    """Returns:
-        {
-            "query_cost": float | None,
-            "full_scan_on_large_table": bool,
-            "uses_filesort": bool,
-            "uses_temporary": bool,
-            "raw_plan": dict,
-            "error": str | None,
-        }
+    """Run EXPLAIN FORMAT=JSON for a query under the given role and pull
+    out the cost number and plan flags. The query itself is not executed.
+
+    Parameters
+    ----------
+    sql : str (required)
+        The candidate SQL statement to explain.
+    role : str (required)
+        The RBAC role whose role-scoped connection EXPLAIN runs on.
+
+    Returns
+    -------
+    dict
+        ``{"query_cost": float | None, "full_scan_on_large_table": bool,
+        "uses_filesort": bool, "uses_temporary": bool, "raw_plan": dict |
+        None, "error": str | None}``. On any failure the flags are
+        ``False``/``None`` and ``error`` holds the message.
+
+    Example
+    -------
+    >>> explain_query("SELECT loan_id FROM loans WHERE grade = 'A' LIMIT 5", "teller")
+    {'query_cost': 2.1, 'full_scan_on_large_table': False, ..., 'error': None}
     """
     conn = None
     try:
@@ -110,11 +116,9 @@ def explain_query(sql: str, role: str) -> dict:
         with conn.cursor() as cursor:
             cursor.execute(f"EXPLAIN FORMAT=JSON {sql}")
             row = cursor.fetchone()
-            # Defensive against either cursor style -- DictCursor returns
-            # {'EXPLAIN': '...'} (keyed by column name), a standard
-            # cursor returns a plain tuple ('...',) (keyed by position).
-            # Found via a real KeyError: 0 -- couldn't confirm which
-            # style executor.py's connection actually uses.
+            # Handle either cursor style: a DictCursor returns
+            # {'EXPLAIN': '...'} keyed by column name, a standard cursor
+            # returns a ('...',) tuple keyed by position.
             if isinstance(row, dict):
                 json_text = row.get("EXPLAIN") or next(iter(row.values()))
             else:
@@ -145,6 +149,24 @@ def explain_query(sql: str, role: str) -> dict:
 
 
 def _extract_query_cost(plan: dict) -> float | None:
+    """Pull the top-level ``query_cost`` out of a parsed EXPLAIN plan.
+
+    Parameters
+    ----------
+    plan : dict (required)
+        The parsed EXPLAIN FORMAT=JSON output.
+
+    Returns
+    -------
+    float | None
+        The plan's aggregate query cost, or ``None`` if the field is
+        absent or unparseable.
+
+    Example
+    -------
+    >>> _extract_query_cost({"query_block": {"cost_info": {"query_cost": "42.5"}}})
+    42.5
+    """
     try:
         return float(plan["query_block"]["cost_info"]["query_cost"])
     except (KeyError, TypeError, ValueError):
@@ -152,6 +174,25 @@ def _extract_query_cost(plan: dict) -> float | None:
 
 
 def _walk_tables(node) -> list:
+    """Recursively collect every ``table`` object anywhere in an EXPLAIN
+    plan tree.
+
+    Parameters
+    ----------
+    node : dict | list | any (required)
+        A node of the parsed plan; typically the whole plan dict on the
+        first call.
+
+    Returns
+    -------
+    list
+        The ``table`` sub-dicts found, in traversal order.
+
+    Example
+    -------
+    >>> _walk_tables({"query_block": {"table": {"table_name": "loans"}}})
+    [{'table_name': 'loans'}]
+    """
     tables = []
     if isinstance(node, dict):
         if "table" in node and isinstance(node["table"], dict):
@@ -165,6 +206,25 @@ def _walk_tables(node) -> list:
 
 
 def _has_full_scan_on_large_table(plan: dict) -> bool:
+    """Report whether any table in the plan is accessed by a full scan
+    (``access_type == "ALL"``) while examining at least
+    ``LARGE_TABLE_ROW_THRESHOLD`` rows per scan.
+
+    Parameters
+    ----------
+    plan : dict (required)
+        The parsed EXPLAIN plan.
+
+    Returns
+    -------
+    bool
+        ``True`` if such a scan is present, otherwise ``False``.
+
+    Example
+    -------
+    >>> _has_full_scan_on_large_table(plan)
+    False
+    """
     for table in _walk_tables(plan):
         access_type = table.get("access_type")
         rows_examined = table.get("rows_examined_per_scan", 0)
@@ -174,6 +234,24 @@ def _has_full_scan_on_large_table(plan: dict) -> bool:
 
 
 def _extract_extra_flags(plan: dict) -> tuple:
+    """Report whether the plan uses a filesort or a temporary table
+    anywhere.
+
+    Parameters
+    ----------
+    plan : dict (required)
+        The parsed EXPLAIN plan.
+
+    Returns
+    -------
+    tuple
+        ``(uses_filesort, uses_temporary)``, both ``bool``.
+
+    Example
+    -------
+    >>> _extract_extra_flags(plan)
+    (False, False)
+    """
     uses_filesort = False
     uses_temporary = False
     for table in _walk_tables(plan):

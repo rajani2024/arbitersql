@@ -1,35 +1,16 @@
 """
-classifier_scoring_node — runs the trained ML fusion classifier against
-the current SQL, producing threat_prob.
+The graph node that scores the current SQL with the trained ML fusion
+classifier, producing a threat probability. It reads ``sql`` from State
+and writes ``classifier_result``.
 
-Reads from State: sql
-Writes to State: classifier_result
-
-DELIBERATELY FAST -- a single forward pass, nothing more. Does NOT
-compute SHAP/occlusion explanations here; that's the separate, lazy,
-deferred explainability-integration system (agreed design captured in
-TASK_TRACKER.md under Task 4) -- generating a real explanation takes
-~4-5 seconds (confirmed directly during Task 4's own testing), which
-would be an unacceptable latency tax if run synchronously on every
-query reaching this node, including the overwhelming majority that are
-obviously fine. This node's whole job is to be cheap enough to run on
-every "allow"/"flag" query without that cost.
-
-FAIL-SAFE ON ERROR: if the classifier can't load or score for any
-reason (model file missing, a bad input, etc.), this node does NOT
-silently default to "low_risk" -- that would be the wrong direction for
-a security control to fail in. It defaults to "needs_review" instead,
-routing the query to the SAME agentic path a genuinely high threat_prob
-would, with the real error captured in the reason -- mirroring the
-RBAC layer's own "unknown role -> block, not allow" fail-safe
-philosophy elsewhere in this project.
-
-Model/vocab/scaler/threshold are loaded ONCE, lazily, on first call --
-not at import time (so scripts that import this module without ever
-invoking the node don't pay the tensorflow-import cost), and not on
-every call (so repeated queries in the same process don't reload a
-multi-hundred-KB model file and rebuild the rare-token set from
-train.csv every single time).
+The node is a single forward pass; it does not compute SHAP/occlusion
+explanations, which are handled separately and lazily, because a real
+explanation takes several seconds and this node runs on every allowed
+or flagged query. On any failure (missing model file, bad input, etc.)
+it fails safe to ``"needs_review"`` with the real error captured, not
+``"low_risk"``, so an unscoreable query still routes to the agentic
+path. The model, vocab, scaler and threshold are loaded once, lazily,
+on the first call and cached for the process lifetime.
 """
 
 import json
@@ -54,8 +35,21 @@ _cache = {}
 
 
 def _load_classifier_artifacts():
-    """Lazy-loaded, cached module-level singleton -- see module
-    docstring for why this isn't at import time or per-call."""
+    """Load and cache the classifier model and its supporting artifacts
+    (vocab, scaler, rare-token set, thresholds, feature helpers) on first
+    call.
+
+    Returns
+    -------
+    dict
+        The module-level ``_cache`` dict, populated with every artifact
+        ``score_query`` needs.
+
+    Example
+    -------
+    >>> _load_classifier_artifacts()["risk_tier_threshold"]
+    0.5
+    """
     if _cache:
         return _cache
 
@@ -83,13 +77,9 @@ def _load_classifier_artifacts():
 
     scaler = joblib.load(os.path.join(PROCESSED_DIR, "static_scaler.pkl"))
 
-    # Broken out with its own timing -- this specific step (tensorflow
-    # import + .keras deserialization) is the dominant cost, previously
-    # invisible: it was silently folded into a query's total turnaround
-    # with no line of its own, unlike the embedding model/Chroma
-    # connection timings elsewhere in this project, which made a real
-    # ~22s cost look like unexplained overhead on whichever query
-    # happened to trigger the first classifier call in a run.
+    # Timed separately: the tensorflow import plus .keras deserialization
+    # is the dominant one-time cost and is worth attributing on its own
+    # line rather than folding into a query's total turnaround.
     model_load_start = time.perf_counter()
     model = tf.keras.models.load_model(os.path.join(PROCESSED_DIR, "fusion_model.keras"))
     print(f"  [timing] Classifier model loaded (one-time cost): {time.perf_counter() - model_load_start:.2f}s")
@@ -108,10 +98,27 @@ def _load_classifier_artifacts():
 
 
 def score_query(sql: str) -> dict:
-    """Returns {"threat_prob": float, "risk_tier_threshold": float,
-    "action": "low_risk"|"needs_review"}. Never raises -- fails safe to
-    "needs_review" with the real error captured, per the module
-    docstring's fail-safe reasoning."""
+    """Score a SQL string with the fusion classifier.
+
+    Parameters
+    ----------
+    sql : str (required)
+        The SQL statement to score.
+
+    Returns
+    -------
+    dict
+        ``{"threat_prob": float, "risk_tier_threshold": float, "action":
+        "low_risk"|"needs_review"}`` on success. Never raises: on failure
+        it returns ``threat_prob``/``risk_tier_threshold`` of ``None``,
+        ``action`` ``"needs_review"``, and an ``"error"`` key with the
+        message.
+
+    Example
+    -------
+    >>> score_query("SELECT customer_id FROM customers WHERE addr_state = 'CA'")
+    {'threat_prob': 0.02, 'risk_tier_threshold': 0.5, 'action': 'low_risk'}
+    """
     try:
         c = _load_classifier_artifacts()
         np = c["np"]
@@ -139,6 +146,23 @@ def score_query(sql: str) -> dict:
 
 
 def classifier_scoring_node(state: dict) -> dict:
+    """Score the current SQL and record the result in State.
+
+    Parameters
+    ----------
+    state : dict (required)
+        The current graph State. Reads ``sql``.
+
+    Returns
+    -------
+    dict
+        A State update ``{"classifier_result": <score_query result>}``.
+
+    Example
+    -------
+    >>> classifier_scoring_node({"sql": "SELECT 1"})
+    {'classifier_result': {'threat_prob': 0.01, 'risk_tier_threshold': 0.5, 'action': 'low_risk'}}
+    """
     result = score_query(state["sql"])
     print(f"  [classifier] threat_prob={result.get('threat_prob')}  action={result.get('action')!r}"
           + (f"  error={result['error']}" if result.get("error") else ""))

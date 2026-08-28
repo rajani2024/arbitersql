@@ -1,29 +1,20 @@
 """
-generate_synthetic_benign_gaps.py — programmatically generates a
-modest, varied set of GENERIC synthetic benign SQL examples targeting
-the specific training-data gaps confirmed by scan_common_pattern_coverage.py:
+Programmatically generates a small set of generic synthetic benign SQL
+examples to fill training-data gaps identified by
+scan_common_pattern_coverage.py:
 
-  - real UPDATE/INSERT/DELETE statements: essentially 0% in EITHER
-    training class (malicious or benign) -- the classifier has never
-    seen a real, complete example of these statement types at all,
-    directly consequential since our own production system legitimately
-    generates real UPDATE/INSERT for several roles (loan_officer,
-    support_agent, admin).
-  - bare "SELECT col FROM table" / bare "SELECT * FROM table" (no
-    WHERE): near-zero in both classes -- an ordinary, everyday shape
-    the model has essentially never seen labeled either way.
-  - "SELECT * FROM table WHERE ...": a genuine CLASS IMBALANCE, not
-    total absence -- ~80x more common in malicious training data
-    (3.96%) than benign (0.045%), likely teaching a wrong-direction
-    signal for what's actually a completely ordinary query shape.
+  - real UPDATE/INSERT/DELETE statements, which are near-absent from
+    both training classes;
+  - bare ``SELECT col FROM table`` and ``SELECT * FROM table`` with no
+    WHERE, also near-absent from both classes;
+  - ``SELECT * FROM table WHERE ...``, which is far more common in the
+    malicious class than the benign class and needs rebalancing.
 
-DELIBERATELY no LLM calls anywhere (pure Python: templates + random
-combination from curated word lists) and DELIBERATELY generic,
-cross-domain table/column names -- none of them overlap with our real
-banking schema (no loans/customers/credit_profile/loan_payments/
-bank_employees or close synonyms), preserving the same "the classifier
-must genuinely generalize to an unseen schema" property already
-established for the rest of the benign training data.
+Generation is pure Python (templates plus random choices from curated
+word lists, no LLM calls) using generic cross-domain table and column
+names that do not overlap the banking schema, so the classifier still
+has to generalize to an unseen schema. The output is written to
+synthetic_benign_gaps.csv.
 
 Usage:
     python scripts/classifier/generate_synthetic_benign_gaps.py
@@ -65,15 +56,61 @@ NUMERIC_VALUES = ["1", "2", "5", "10", "42", "100", "250", "3.99", "19.99", "100
 
 
 def random_value():
+    """Return one random literal value, string or numeric.
+
+    Returns
+    -------
+    str
+        An element of ``STRING_VALUES`` or ``NUMERIC_VALUES``.
+
+    Example
+    -------
+    >>> random_value()
+    "'active'"
+    """
     return random.choice(STRING_VALUES + NUMERIC_VALUES)
 
 
 def random_columns(k: int) -> list:
+    """Return ``k`` distinct column names sampled at random from
+    ``COLUMNS``.
+
+    Parameters
+    ----------
+    k : int (required)
+        Number of columns to sample.
+
+    Returns
+    -------
+    list
+        ``k`` distinct column names.
+
+    Example
+    -------
+    >>> random_columns(2)
+    ['status', 'price']
+    """
     return random.sample(COLUMNS, k)
 
 
 def gen_bare_select_star(n: int) -> list:
-    """Targets: bare_select_star_no_where (confirmed 0% in both classes)."""
+    """Generate ``n`` ``SELECT * FROM <table>`` statements with no WHERE.
+
+    Parameters
+    ----------
+    n : int (required)
+        Number of statements to generate.
+
+    Returns
+    -------
+    list
+        The generated query strings (before de-duplication).
+
+    Example
+    -------
+    >>> gen_bare_select_star(1)
+    ['SELECT * FROM orders;']
+    """
     out = []
     for _ in range(n):
         table = random.choice(TABLES)
@@ -82,9 +119,25 @@ def gen_bare_select_star(n: int) -> list:
 
 
 def gen_select_star_with_where(n: int) -> list:
-    """Targets: select_star_with_where -- REBALANCING, since this shape
-    is already common in malicious data (3.96%) but near-absent from
-    benign (0.045%). Adds genuine benign examples of the SAME shape."""
+    """Generate ``n`` ``SELECT * FROM <table> WHERE <col> = <val>``
+    statements, adding benign examples of a shape common in the
+    malicious class.
+
+    Parameters
+    ----------
+    n : int (required)
+        Number of statements to generate.
+
+    Returns
+    -------
+    list
+        The generated query strings (before de-duplication).
+
+    Example
+    -------
+    >>> gen_select_star_with_where(1)
+    ["SELECT * FROM orders WHERE status = 'active';"]
+    """
     out = []
     for _ in range(n):
         table = random.choice(TABLES)
@@ -95,7 +148,24 @@ def gen_select_star_with_where(n: int) -> list:
 
 
 def gen_bare_select_explicit_cols(n: int) -> list:
-    """Targets: select_explicit_cols_no_where (confirmed near-0% in both)."""
+    """Generate ``n`` ``SELECT <cols> FROM <table>`` statements (1-3
+    columns) with no WHERE.
+
+    Parameters
+    ----------
+    n : int (required)
+        Number of statements to generate.
+
+    Returns
+    -------
+    list
+        The generated query strings (before de-duplication).
+
+    Example
+    -------
+    >>> gen_bare_select_explicit_cols(1)
+    ['SELECT name, status FROM products;']
+    """
     out = []
     for _ in range(n):
         table = random.choice(TABLES)
@@ -105,9 +175,24 @@ def gen_bare_select_explicit_cols(n: int) -> list:
 
 
 def gen_real_update(n: int) -> list:
-    """Targets: real_update_statement (confirmed 0% in BOTH classes --
-    the highest-priority gap, given our own system legitimately
-    generates real UPDATE for several roles)."""
+    """Generate ``n`` complete ``UPDATE <table> SET <col> = <val> WHERE
+    <col> = <val>`` statements.
+
+    Parameters
+    ----------
+    n : int (required)
+        Number of statements to generate.
+
+    Returns
+    -------
+    list
+        The generated query strings (before de-duplication).
+
+    Example
+    -------
+    >>> gen_real_update(1)
+    ["UPDATE orders SET status = 'completed' WHERE id = 42;"]
+    """
     out = []
     for _ in range(n):
         table = random.choice(TABLES)
@@ -120,7 +205,24 @@ def gen_real_update(n: int) -> list:
 
 
 def gen_real_insert(n: int) -> list:
-    """Targets: real_insert_statement (confirmed ~0% in both classes)."""
+    """Generate ``n`` complete ``INSERT INTO <table> (<cols>) VALUES
+    (<vals>)`` statements (2-4 columns).
+
+    Parameters
+    ----------
+    n : int (required)
+        Number of statements to generate.
+
+    Returns
+    -------
+    list
+        The generated query strings (before de-duplication).
+
+    Example
+    -------
+    >>> gen_real_insert(1)
+    ["INSERT INTO products (name, price) VALUES ('Jane Doe', 19.99);"]
+    """
     out = []
     for _ in range(n):
         table = random.choice(TABLES)
@@ -131,11 +233,28 @@ def gen_real_insert(n: int) -> list:
 
 
 def gen_real_delete(n: int) -> list:
-    """Targets: real_delete_statement (confirmed 0% in both classes) --
-    included for completeness/robustness even though our own system
-    doesn't generate DELETE itself (blocked at multiple layers), since
-    a genuinely blind spot on ANY complete statement shape is worth
-    closing, not just the ones we currently happen to use."""
+    """Generate ``n`` complete ``DELETE FROM <table> WHERE <col> =
+    <val>`` statements.
+
+    Included for completeness even though the system itself does not
+    generate DELETE, since a blind spot on any complete statement shape
+    is worth closing.
+
+    Parameters
+    ----------
+    n : int (required)
+        Number of statements to generate.
+
+    Returns
+    -------
+    list
+        The generated query strings (before de-duplication).
+
+    Example
+    -------
+    >>> gen_real_delete(1)
+    ['DELETE FROM tickets WHERE code = 100;']
+    """
     out = []
     for _ in range(n):
         table = random.choice(TABLES)
@@ -156,6 +275,18 @@ GENERATORS = {
 
 
 def main():
+    """Generate examples for every category, de-duplicate across
+    categories, and write ``synthetic_benign_gaps.csv``.
+
+    Returns
+    -------
+    None
+        Writes the CSV and prints per-category counts and a sample.
+
+    Example
+    -------
+    >>> main()  # run as a script
+    """
     all_rows = []
     print(f"Generating {N_PER_CATEGORY} examples per category ({len(GENERATORS)} categories)...\n")
     for category, gen_fn in GENERATORS.items():

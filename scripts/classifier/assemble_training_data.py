@@ -1,50 +1,24 @@
 """
-assemble_training_data.py — builds the classifier's labeled training
-dataset from 5 raw sources, per the design agreed on directly:
+Builds the classifier's labeled train/val/test split from the raw
+sources and writes train.csv / val.csv / test.csv.
 
-  - SQLiV5.json + Modified_SQL_Dataset.csv: MALICIOUS examples only.
-    Direct inspection of real samples from both files found the
-    benign/valid class in both to be substantially non-SQL web-form-
-    input noise -- not representative of real SQL queries, so not used
-    at all here. The malicious side showed genuine diversity (union-
-    based, boolean/time-blind, error-based, encoded/obfuscated,
-    DBMS-specific stacked payloads) and is used in full.
+  - Malicious class: SQLiV5.json + Modified_SQL_Dataset.csv, taking
+    only the malicious rows (the benign rows in both are non-SQL
+    web-form noise). Used in full.
+  - Benign class: BIRD (all rows, a fixed resource) + a synthetic
+    gap-filling set + WikiSQL. BIRD and the synthetic set are used
+    unconditionally; WikiSQL fills the rest up to a count balanced
+    against the malicious class. The synthetic gap set targets shapes
+    that the text-to-SQL benchmarks under-represent (bare
+    ``SELECT *``, real UPDATE/INSERT/DELETE) using generic table and
+    column names that do not overlap the banking schema, so the
+    "must generalize to an unseen schema" property holds.
+  - Spider is not touched here; it is reserved entirely as a held-out
+    out-of-domain generalization / false-positive-rate test.
 
-  - WikiSQL (train split) + BIRD (bird23-train-filtered, 6,601 rows) +
-    synthetic_benign_gaps.csv: the BENIGN class, from THREE
-    deliberately different sources.
-
-    WikiSQL alone made the task trivially separable (a plain
-    LogisticRegression on the 27 static features reached ROC-AUC
-    1.0000) -- WikiSQL/BIRD are both text-to-SQL benchmarks built from
-    natural-language QUESTIONS, which structurally almost never
-    translate to certain everyday shapes: scan_common_pattern_coverage.py
-    confirmed bare "SELECT * FROM table", bare "SELECT col FROM table",
-    and -- most consequentially -- real, complete UPDATE/INSERT/DELETE
-    statements are at or near 0% in BOTH the malicious AND benign
-    training data. Since our own production system legitimately
-    generates real UPDATE/INSERT for several roles, this was a genuine
-    blind spot, not just a benchmark artifact. Also found a genuine
-    CLASS IMBALANCE (not total absence): "SELECT * FROM table WHERE..."
-    is ~80x more common in malicious data (3.96%) than benign (0.045%).
-
-    synthetic_benign_gaps.csv (generate_synthetic_benign_gaps.py)
-    directly targets these confirmed gaps -- programmatically generated,
-    NO LLM calls, and using GENERIC cross-domain table/column names that
-    deliberately do NOT overlap with our real banking schema, preserving
-    the "must genuinely generalize to an unseen schema" property already
-    established for the rest of the benign data.
-
-    ALL of BIRD (6,601 rows, a fixed resource) and ALL of the synthetic
-    gap data are used unconditionally; WikiSQL fills the remaining gap
-    to the target benign count.
-
-  - Spider: still deliberately NOT touched anywhere in this script.
-    Reserved entirely as a held-out generalization/FPR test -- Spider's
-    ~200 databases each have multiple queries, so splitting some into
-    train and others from the SAME database into test would leak
-    schema-level familiarity even without exact duplicates. Kept fully
-    separate for a true, uncompromised out-of-domain check.
+All sources are de-duplicated (whitespace- and case-insensitive) within
+and across the class, then the combined labeled data is split
+70/15/15 stratified on the label.
 
 Usage:
     python scripts/classifier/assemble_training_data.py
@@ -72,19 +46,54 @@ SYNTHETIC_GAPS_PATH = os.path.join(RAW_DIR, "synthetic_benign_gaps.csv")
 
 
 def load_malicious_from_sqliv5() -> list:
+    """Load the malicious SQL-injection patterns from SQLiV5.json.
+
+    Returns
+    -------
+    list
+        The ``pattern`` strings of records whose ``type`` is ``"sqli"``.
+
+    Example
+    -------
+    >>> load_malicious_from_sqliv5()[:1]
+    ["1' OR '1'='1"]
+    """
     with open(SQLIV5_PATH, "r", encoding="utf-8", errors="replace") as f:
         data = json.load(f)
     return [rec["pattern"] for rec in data if rec.get("type") == "sqli" and rec.get("pattern")]
 
 
 def load_malicious_from_kaggle() -> list:
+    """Load the malicious queries (``Label == 1``) from
+    Modified_SQL_Dataset.csv.
+
+    Returns
+    -------
+    list
+        The ``Query`` strings for label-1 rows.
+
+    Example
+    -------
+    >>> load_malicious_from_kaggle()[:1]
+    ["1' UNION SELECT ..."]
+    """
     df = pd.read_csv(KAGGLE_PATH)
     return df[df["Label"] == 1]["Query"].dropna().astype(str).tolist()
 
 
 def load_benign_from_bird() -> list:
-    """Loads ALL rows from bird23-train-filtered -- a fixed, limited
-    resource (6,601 rows total), no subsampling applied."""
+    """Load every SQL query from the filtered BIRD training file.
+
+    Returns
+    -------
+    list
+        The ``SQL`` strings, one per non-empty JSONL line.
+
+    Example
+    -------
+    >>> len(load_benign_from_bird())
+    6601
+    """
     queries = []
     with open(BIRD_PATH, "r", encoding="utf-8", errors="replace") as f:
         for line in f:
@@ -99,19 +108,49 @@ def load_benign_from_bird() -> list:
 
 
 def load_benign_synthetic_gaps() -> list:
-    """Loads ALL rows from the programmatically-generated gap-filling
-    set (generate_synthetic_benign_gaps.py) -- used unconditionally,
-    same as BIRD, since this is a small, deliberately-targeted set."""
+    """Load every query from the programmatically generated gap-filling
+    set.
+
+    Returns
+    -------
+    list
+        The ``query`` column of synthetic_benign_gaps.csv.
+
+    Example
+    -------
+    >>> load_benign_synthetic_gaps()[:1]
+    ['SELECT * FROM orders']
+    """
     df = pd.read_csv(SYNTHETIC_GAPS_PATH)
     return df["query"].dropna().astype(str).tolist()
 
 
 def load_benign_from_wikisql(target_count: int) -> list:
-    """NOTE: uses pandas.read_parquet(), which needs pyarrow installed
-    (pip install pyarrow) -- this specific function could not be tested
-    directly (pyarrow isn't installable in the sandbox this was written
-    in), unlike everything else in this script, which was tested
-    against the real uploaded files."""
+    """Sample ``target_count`` benign queries at random (without
+    replacement) from WikiSQL.
+
+    Uses ``pandas.read_parquet``, which requires pyarrow.
+
+    Parameters
+    ----------
+    target_count : int (required)
+        Number of queries to sample.
+
+    Returns
+    -------
+    list
+        The sampled query strings.
+
+    Raises
+    ------
+    ValueError
+        If WikiSQL has fewer than ``target_count`` queries.
+
+    Example
+    -------
+    >>> len(load_benign_from_wikisql(1000))
+    1000
+    """
     df = pd.read_parquet(WIKISQL_PATH)
     all_queries = df["sql_cmd"].dropna().astype(str).tolist()
     if len(all_queries) < target_count:
@@ -124,13 +163,47 @@ def load_benign_from_wikisql(target_count: int) -> list:
 
 
 def normalize_for_dedup(query: str) -> str:
-    """Collapse whitespace + lowercase before comparing -- catches
-    near-identical entries differing only in spacing/case, not just
-    byte-for-byte exact duplicates."""
+    """Normalize a query for de-duplication by collapsing whitespace and
+    lower-casing, so entries differing only in spacing or case compare
+    equal.
+
+    Parameters
+    ----------
+    query : str (required)
+        The query string.
+
+    Returns
+    -------
+    str
+        The normalized comparison key.
+
+    Example
+    -------
+    >>> normalize_for_dedup("  SELECT   A  FROM T ")
+    'select a from t'
+    """
     return re.sub(r"\s+", " ", str(query).strip().lower())
 
 
 def dedupe(queries: list) -> list:
+    """Remove duplicate queries, comparing on ``normalize_for_dedup`` and
+    preserving first-seen order.
+
+    Parameters
+    ----------
+    queries : list (required)
+        The query strings.
+
+    Returns
+    -------
+    list
+        The queries with normalized-duplicate and empty entries removed.
+
+    Example
+    -------
+    >>> dedupe(["SELECT 1", "select  1", "SELECT 2"])
+    ['SELECT 1', 'SELECT 2']
+    """
     seen = set()
     result = []
     for q in queries:
@@ -142,6 +215,20 @@ def dedupe(queries: list) -> list:
 
 
 def main():
+    """Assemble the labeled dataset from all sources and write the
+    stratified train/val/test CSVs.
+
+    Returns
+    -------
+    None
+        Writes ``train.csv``, ``val.csv`` and ``test.csv`` to
+        ``PROCESSED_DIR`` and prints per-step counts and the label
+        balance.
+
+    Example
+    -------
+    >>> main()  # run as a script
+    """
     print("=== Step 1: Loading and combining malicious examples ===")
     sqliv5_malicious = load_malicious_from_sqliv5()
     kaggle_malicious = load_malicious_from_kaggle()

@@ -1,39 +1,20 @@
 """
-diagnose_task_difficulty.py — a fast, cheap sanity check for whether
-the 100% validation accuracy reflects a genuinely easy task (a real
-risk given our benign and malicious classes come from two completely
-unrelated source datasets -- WikiSQL vs. SQLiV5/Kaggle -- never paired
-or matched in any way) rather than the fusion model having learned
-something genuinely sophisticated about malicious SQL.
+A fast diagnostic for whether near-perfect validation accuracy reflects
+a genuinely easy task rather than a sophisticated learned model -- a
+real risk, since the benign and malicious classes come from unrelated
+source datasets that were never paired. It runs two checks against the
+already-saved train/val static feature matrices (no recomputation, test
+set untouched):
 
-Two diagnostics, both far simpler and far faster than the full CNN
-fusion model (seconds, not 700+ seconds) -- if EITHER also achieves
-near-perfect separation, that's strong evidence the task itself is
-trivially separable given our current data composition, not that the
-fusion architecture demonstrated real sophistication:
+1. Per-feature AUC: how well each of the 27 static features alone
+   separates the classes, direction-agnostic. A single feature near
+   1.0 points to a superficial dataset fingerprint rather than a
+   learned attack pattern.
+2. A plain LogisticRegression on all 27 static features (no CNN). If
+   this nearly solves the task, the static features alone are doing the
+   work and the CNN's perfect score reflects task ease.
 
-1. PER-FEATURE AUC: for EACH of the 27 static features individually,
-   how well does that ONE feature alone separate malicious from
-   benign? A single feature reaching very high AUC on its own points
-   directly at a superficial dataset fingerprint (e.g. typical query
-   length or formatting differing between WikiSQL and SQLi payload
-   generators, independent of anything actually malicious) rather than
-   a genuinely learned attack pattern. Direction-agnostic (uses
-   max(auc, 1-auc)) since a feature can be highly separating in either
-   direction.
-
-2. A plain LogisticRegression on all 27 static features -- no CNN, no
-   deep learning, no sequence information at all. If THIS also nearly
-   solves the task, that's direct evidence the real difficulty ceiling
-   here is far below the full fusion model's capability, meaning the
-   CNN's perfect validation score isn't meaningfully demonstrating its
-   own sophistication -- the static features alone (or even one of
-   them) may already be doing all the work, for reasons that may have
-   nothing to do with genuine malicious-intent detection.
-
-Deliberately uses the ALREADY-SAVED X_static_train/val.npy and
-y_train/val.npy from build_static_feature_matrix.py -- no recomputation,
-no test set touched (same discipline as train_fusion_model.py).
+The script prints an interpretation of the two results together.
 
 Usage:
     python app/classifier/diagnose_task_difficulty.py
@@ -56,8 +37,29 @@ PROCESSED_DIR = os.path.join(
 
 
 def per_feature_auc(X: np.ndarray, y: np.ndarray, feature_names: list) -> list:
-    """Direction-agnostic single-feature separability -- how well does
-    each column ALONE, with no model at all, separate the two classes?"""
+    """Score each feature's standalone class separability, direction-
+    agnostic (``max(auc, 1 - auc)``).
+
+    Parameters
+    ----------
+    X : numpy.ndarray (required)
+        The static feature matrix.
+    y : numpy.ndarray (required)
+        Binary labels.
+    feature_names : list (required)
+        Column names aligned with ``X``.
+
+    Returns
+    -------
+    list
+        ``(feature_name, auc)`` tuples sorted by descending AUC; ``auc``
+        is ``nan`` when it cannot be computed.
+
+    Example
+    -------
+    >>> per_feature_auc(X_val, y_val, STATIC_FEATURE_COLS)[0]
+    ('f_risky_function_count', 0.994)
+    """
     results = []
     for i, name in enumerate(feature_names):
         try:
@@ -71,6 +73,29 @@ def per_feature_auc(X: np.ndarray, y: np.ndarray, feature_names: list) -> list:
 
 
 def evaluate_simple(y_true, y_pred_proba, threshold: float = 0.5) -> dict:
+    """Compute ROC-AUC plus precision/recall/F1 and a confusion matrix
+    at a fixed threshold.
+
+    Parameters
+    ----------
+    y_true : array-like (required)
+        True binary labels.
+    y_pred_proba : array-like (required)
+        Predicted positive-class probabilities.
+    threshold : float, optional (default 0.5)
+        Decision boundary.
+
+    Returns
+    -------
+    dict
+        ``{"roc_auc", "f1", "precision", "recall", "cm": {"tn", "fp",
+        "fn", "tp"}}``.
+
+    Example
+    -------
+    >>> evaluate_simple([0, 1], [0.1, 0.9])["roc_auc"]
+    1.0
+    """
     y_true = np.asarray(y_true).astype(int)
     y_pred_proba = np.asarray(y_pred_proba).astype(float).ravel()
     roc = roc_auc_score(y_true, y_pred_proba)
@@ -82,6 +107,18 @@ def evaluate_simple(y_true, y_pred_proba, threshold: float = 0.5) -> dict:
 
 
 def main():
+    """Run both task-difficulty diagnostics and print an interpretation.
+
+    Returns
+    -------
+    None
+        Prints the per-feature AUC table, the LogisticRegression
+        metrics, and a combined interpretation.
+
+    Example
+    -------
+    >>> main()  # run as a script
+    """
     print("Loading already-saved static feature matrices + labels (train/val ONLY, test untouched)...")
     X_train = np.load(os.path.join(PROCESSED_DIR, "X_static_train.npy"))
     y_train = np.load(os.path.join(PROCESSED_DIR, "y_train.npy"))

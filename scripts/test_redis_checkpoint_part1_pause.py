@@ -1,12 +1,9 @@
 """
-Part 1 of 2 -- proves Redis checkpointing survives an ACTUAL process
-restart, not just resuming within the same Python process (which
-wouldn't really prove persistence, since the process never died).
-
-Run this FIRST. It pauses on interrupt() and then this process
-genuinely exits. Run test_redis_checkpoint_part2_resume.py SEPARATELY
-afterward (a fresh `python` invocation, a new process, no shared memory
-with this one) to prove the pause survived.
+Part 1 of 2: proves Redis checkpointing survives an actual process
+restart. It builds a minimal two-node graph, invokes it with a fixed
+thread id so it pauses on ``interrupt()``, and then this process exits.
+Run test_redis_checkpoint_part2_resume.py afterward as a fresh, separate
+process to confirm the paused state was persisted.
 
 Usage:
     python scripts/test_redis_checkpoint_part1_pause.py
@@ -27,11 +24,47 @@ class ToyState(TypedDict):
 
 
 def node_a(state: dict) -> dict:
+    """First toy node: set ``value`` to a fixed marker.
+
+    Parameters
+    ----------
+    state : dict (required)
+        The toy graph state.
+
+    Returns
+    -------
+    dict
+        ``{"value": "from_a"}``.
+
+    Example
+    -------
+    >>> node_a({"value": "start"})
+    {'value': 'from_a'}
+    """
     print("  [node_a] running...")
     return {"value": "from_a"}
 
 
 def node_b_with_interrupt(state: dict) -> dict:
+    """Second toy node: pause via ``interrupt()`` and, on resume, fold
+    the human response into ``value``.
+
+    Parameters
+    ----------
+    state : dict (required)
+        The toy graph state.
+
+    Returns
+    -------
+    dict
+        On resume, ``{"value": f"{state['value']}_and_{human_input}"}``;
+        while paused the node yields an interrupt.
+
+    Example
+    -------
+    >>> node_b_with_interrupt({"value": "from_a"})  # resumed with "APPROVED"
+    {'value': 'from_a_and_APPROVED'}
+    """
     print("  [node_b] about to call interrupt() -- execution pauses HERE")
     human_input = interrupt({"question": "Do you approve?", "current_value": state["value"]})
     print(f"  [node_b] RESUMED -- human_input={human_input!r}")

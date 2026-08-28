@@ -1,24 +1,9 @@
 """
-scripts/clear_rejection_history_for_user.py — clears ONLY a user's
-rejection history (session:rejections:{user_id} in Redis), leaving
-session_window/tag_vector completely untouched.
-
-Built specifically because clear_user_data() is too broad for this use
-case: it wipes ALL of a user's Redis history together, including the
-established session_window/tag_vector that other scenarios (e.g. Query
-1) depend on. Using it here would silently reintroduce the exact bug
-this project already found and fixed once (an accidentally-wiped
-behavioral history causing an unrelated, otherwise-clean query to
-escalate on provenance_novelty/session_anomaly).
-
-Shows the rejection window BEFORE and AFTER clearing -- real evidence
-of what was actually removed, not a blind action -- matching this
-project's established pattern (tests/inspect_user_redis_state.py).
-
-Placed under scripts/, not tests/ -- this is a general-purpose,
-reusable operational utility (same category as
-scripts/resolve_escalation.py, scripts/list_pending_escalations.py),
-not part of the numbered test scenario suite.
+Operational utility that clears only a user's rejection history
+(``session:rejections:{user_id}`` in Redis), leaving their query window
+and tag vector untouched -- unlike ``clear_user_data``, which wipes all
+three. It prints the rejection window and computed pattern before and
+after clearing, so the effect is visible rather than blind.
 
 Usage:
     python scripts/clear_rejection_history_for_user.py teller_demo_1
@@ -33,6 +18,19 @@ sys.path.insert(0, str(Path(__file__).parent.parent / "app" / "guardrail"))
 
 
 def main():
+    """Clear the rejection history for the user named in ``sys.argv[1]``,
+    printing the before/after state.
+
+    Returns
+    -------
+    None
+        Exits with status 1 if no user id was given; otherwise clears
+        the key and prints the result.
+
+    Example
+    -------
+    >>> main()  # run as: python scripts/clear_rejection_history_for_user.py teller_demo_1
+    """
     if len(sys.argv) != 2:
         print("Usage: python scripts/clear_rejection_history_for_user.py <user_id>")
         sys.exit(1)

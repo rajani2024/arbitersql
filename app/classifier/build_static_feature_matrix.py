@@ -1,13 +1,10 @@
 """
-build_static_feature_matrix.py — computes the 27 static features for
-train/val/test, fits a StandardScaler on TRAIN ONLY (never val/test --
-same leakage discipline as the CNN vocabulary), transforms all 3
-splits, and saves both the scaler and the scaled matrices for reuse --
-matching build_vocab_and_sequences.py's pattern exactly, so the fusion
-classifier's training step doesn't need to recompute any of this, and
-so the SAME fitted scaler can be loaded directly at real inference time
-later (mirroring the thesis's own static_scaler.pkl persistence via
-joblib).
+Computes the 27 static features for train/val/test, fits a
+StandardScaler on train only (val/test never influence the fit),
+transforms all three splits, and saves the fitted scaler and the scaled
+feature matrices under the processed-data directory. Persisting these
+lets training skip recomputation and lets inference load the same
+fitted scaler directly.
 
 Usage:
     python app/classifier/build_static_feature_matrix.py
@@ -26,13 +23,9 @@ import numpy as np
 import pandas as pd
 from sklearn.preprocessing import StandardScaler
 
-# sqlglot prints a warning ("... Falling back to parsing as a 'Command'.")
-# for every query whose syntax it can't fully understand -- purely
-# informational noise now that _ast_facts()'s wrap-and-retry logic
-# already detects and correctly handles this case (see static_features.py).
-# Silenced here rather than left to spam the console; a clean, aggregated
-# count is reported below instead, which is more useful than either the
-# raw per-row spam or losing the signal entirely.
+# Silence sqlglot's per-query "Falling back to parsing as a 'Command'"
+# warning: _ast_facts()'s wrap-and-retry logic already handles that case,
+# and an aggregated fallback-rate count is reported below instead.
 logging.getLogger("sqlglot").setLevel(logging.ERROR)
 
 PROCESSED_DIR = os.path.join(
@@ -42,11 +35,26 @@ SCALER_OUT_PATH = os.path.join(PROCESSED_DIR, "static_scaler.pkl")
 
 
 def compute_feature_matrix(queries: list, rare_tokens: set) -> np.ndarray:
-    """Runs compute_static_features_for_query() over every query,
-    assembling the results into a (N, 27) float32 matrix in
-    STATIC_FEATURE_COLS order -- the fixed column order every
-    downstream consumer (the fusion model, the scaler, SHAP explanations
-    later) needs to agree on."""
+    """Compute the static feature matrix for a list of queries.
+
+    Parameters
+    ----------
+    queries : list (required)
+        The query strings.
+    rare_tokens : set (required)
+        The rare-token set from ``build_token_stats_from_train``.
+
+    Returns
+    -------
+    numpy.ndarray
+        An ``(len(queries), 27)`` ``float32`` array with columns in
+        ``STATIC_FEATURE_COLS`` order.
+
+    Example
+    -------
+    >>> compute_feature_matrix(["SELECT 1", "1' OR SLEEP(5)--"], set()).shape
+    (2, 27)
+    """
     rows = []
     for q in queries:
         feats = compute_static_features_for_query(q, rare_tokens=rare_tokens)
@@ -55,6 +63,20 @@ def compute_feature_matrix(queries: list, rare_tokens: set) -> np.ndarray:
 
 
 def main():
+    """Compute, scale, and persist the static feature matrices and the
+    fitted scaler.
+
+    Returns
+    -------
+    None
+        Writes ``static_scaler.pkl`` and ``X_static_{train,val,test}.npy``
+        to ``PROCESSED_DIR`` and prints a per-split Command-fallback
+        rate.
+
+    Example
+    -------
+    >>> main()  # run as a script
+    """
     print("Loading train/val/test splits...")
     train_df = pd.read_csv(os.path.join(PROCESSED_DIR, "train.csv"))
     val_df = pd.read_csv(os.path.join(PROCESSED_DIR, "val.csv"))

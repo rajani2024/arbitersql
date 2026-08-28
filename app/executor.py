@@ -1,40 +1,22 @@
 """
-Execution Agent — runs a SQL query against the real database, using
-credentials selected by the REQUESTER'S ROLE, not one hardcoded user.
-
-Design: ROLE_TO_DB_TIER maps a business role (from bank_employees) to a
-DB permission tier. Each tier is a real, distinct MySQL user with its own
-native GRANTs -- enforcement happens at the database level, not just in
-Python. This is deliberately simple (2 tiers) for now; Week 2's Context
-Policy Engine replaces this with fine-grained, per-table/per-column,
-context-aware rules. Today's job is proving the executor is genuinely
-role-aware in principle, not building the final RBAC system.
-
-One rule is NOT role-dependent, by deliberate design choice: DROP,
-TRUNCATE, ALTER, DELETE, GRANT, and REVOKE are refused for every role,
-with no exception path. Bulk-destructive or schema-altering operations
-shouldn't be triggerable by a chat agent under any role -- that class of
-action warrants a separate, more deliberate administrative process. This
-is a considered design opinion, not a neutral technical fact, and it's
-enforced at two independent layers: the code check below, AND the fact
-that neither DB tier is granted these privileges at all.
-
-CONFIGURABLE STATEMENT TIMEOUT: every execution is bounded by
-DB_QUERY_TIMEOUT_SECONDS (from .env, default 60s), applied via MySQL's
-own SET SESSION MAX_EXECUTION_TIME. This is the safety net for queries
-the cost gate allowed but that turn out to genuinely run long -- rather
-than trying to predict every slow case in advance (which real
-calibration data showed doesn't cleanly separate from ordinary
-legitimate queries for this schema), a timeout bounds the worst case
-without penalizing normal usage. Applies to every execution, not just
-ones that passed a cost check -- a general safety net, not a targeted one.
-A timed-out query surfaces as a normal pymysql.Error, but is detected
-specifically (by MySQL error code) and given its own error_source
-("timeout") plus a genuinely descriptive, actionable message -- not
-folded into the generic "database" error bucket with just the raw
-MySQL text. Downstream consumers (including a future explainability
-layer) can branch on error_source structurally rather than parsing
-error strings.
+Execution Agent: runs a SQL query against the real database using
+credentials selected by the requester's role rather than a single
+hardcoded user. ROLE_TO_DB_TIER maps a business role to a DB permission
+tier, and each tier is a distinct MySQL user with its own native GRANTs,
+so role enforcement happens at the database level and not only in
+Python. A role-independent policy floor refuses DROP, TRUNCATE, ALTER,
+DELETE, GRANT and REVOKE for every role with no exception path: this is
+a deliberate design choice that such operations should never be
+triggerable by a chat agent, and it is enforced both by the keyword
+check here and by the fact that neither DB tier holds those privileges.
+Every execution is bounded by a configurable statement timeout
+(DB_QUERY_TIMEOUT_SECONDS, default 60s, applied via SET SESSION
+MAX_EXECUTION_TIME) and by an injected row limit, so a query that is
+cheap to plan but long-running or unbounded in output cannot exhaust
+resources. Timed-out queries are detected by MySQL error code and given
+a distinct ``error_source`` of ``"timeout"`` with an actionable message,
+so downstream consumers can branch on ``error_source`` structurally
+instead of parsing error strings.
 """
 
 import os
@@ -65,36 +47,36 @@ MAX_RESULT_ROWS = 10_000
 
 
 def _ensure_result_limit(sql: str, max_rows: int = MAX_RESULT_ROWS) -> str:
-    """Defensive safeguard: if a SELECT/UNION query has no LIMIT clause,
-    inject one. Found necessary via a REAL, reproduced crash: a
-    legitimate, well-formed query with no WHERE/LIMIT (asking for data
-    on "each customer") returned an effectively unbounded result set --
-    cheap for MySQL's query planner (no missing join, no cross join, so
-    the EXPLAIN-based cost gate in cost_check_node never flagged it),
-    but the FULL result set, once fetched into Python and handed to
-    LangGraph's Redis checkpointer for persistence, caused a genuine
-    MemoryError trying to base64-encode it (confirmed via a real
-    traceback and graph.get_state() showing execute_node's own
-    checkpoint write as the exact failure point).
+    """Inject a ``LIMIT`` into a SELECT/UNION statement that has none, so
+    a query that is cheap to plan but returns an unbounded result set
+    cannot exhaust memory when its rows are fetched and checkpointed.
 
-    This is a REAL, DISTINCT gap from the two safeguards that already
-    existed: the EXPLAIN-based cost gate protects against expensive
-    QUERY PLANS (missing joins, cross joins); the statement timeout
-    protects against queries that take too LONG to compute. Neither
-    protects against a query that's cheap and fast to compute but
-    returns too MANY rows.
+    This covers a gap the other safeguards do not: the EXPLAIN cost gate
+    guards against expensive query plans and the statement timeout
+    guards against long-running queries, but neither bounds a query that
+    is fast to compute yet returns too many rows. Parsing is done with
+    sqlglot (the same library query_parser.py uses) so the check is
+    AST-based: it no-ops on non-SELECT statements and leaves an
+    already-present explicit LIMIT untouched.
 
-    Uses sqlglot (already a project dependency, same library
-    query_parser.py relies on) to check/inject via the AST, not fragile
-    string concatenation -- correctly no-ops on non-SELECT statements
-    and respects an already-present, explicit LIMIT rather than
-    overriding it.
+    Parameters
+    ----------
+    sql : str (required)
+        The SQL statement about to be executed.
+    max_rows : int, optional (default MAX_RESULT_ROWS)
+        The LIMIT value to inject when the statement has none.
 
-    NOTE: could not be directly tested in the sandbox this was written
-    in (sqlglot could not be installed there due to a network/proxy
-    limitation unrelated to the package itself) -- based on documented
-    sqlglot API knowledge, the same API query_parser.py already uses
-    successfully throughout this project. Needs real verification.
+    Returns
+    -------
+    str
+        The original SQL if it cannot be parsed, is not SELECT-shaped, or
+        already has a LIMIT; otherwise the SQL re-rendered with
+        ``LIMIT max_rows`` added.
+
+    Example
+    -------
+    >>> _ensure_result_limit("SELECT customer_id FROM customers", max_rows=10000)
+    'SELECT customer_id FROM customers LIMIT 10000'
     """
     import sqlglot
     from sqlglot import exp
@@ -102,19 +84,43 @@ def _ensure_result_limit(sql: str, max_rows: int = MAX_RESULT_ROWS) -> str:
     try:
         parsed = sqlglot.parse_one(sql, read="mysql")
     except Exception:
-        return sql  # can't parse it -- don't risk breaking it further, let it through as-is
+        return sql  # unparseable -- pass through unchanged rather than risk corrupting it
 
     if not isinstance(parsed, (exp.Select, exp.Union)):
         return sql  # only SELECT-shaped statements return row sets that need bounding
 
     if parsed.find(exp.Limit) is not None:
-        return sql  # respect an existing, explicit LIMIT -- don't override it
+        return sql  # respect an existing, explicit LIMIT
 
     parsed = parsed.limit(max_rows)
     return parsed.sql(dialect="mysql")
 
 
 def _get_connection(role: str):
+    """Open a pymysql connection using the credentials for the DB tier
+    the given role maps to.
+
+    Parameters
+    ----------
+    role : str (required)
+        A business role present in ``ROLE_TO_DB_TIER``, e.g. ``"teller"``
+        or ``"support_agent"``.
+
+    Returns
+    -------
+    pymysql.connections.Connection
+        A connection (DictCursor) to the configured database on the
+        role's permission tier.
+
+    Raises
+    ------
+    ValueError
+        If the role has no DB tier mapping.
+
+    Example
+    -------
+    >>> conn = _get_connection("auditor")  # connects as the readonly tier user
+    """
     tier = ROLE_TO_DB_TIER.get(role)
     if tier is None:
         raise ValueError(f"Unknown role '{role}' -- no DB tier mapping exists for it.")
@@ -127,27 +133,41 @@ def _get_connection(role: str):
         password=os.getenv(creds["password_env"]),
         database=os.getenv("MYSQL_DATABASE"),
         cursorclass=pymysql.cursors.DictCursor,
-        # Found necessary via a real, reproduced hang: MAX_EXECUTION_TIME
-        # (set below, per-statement) only takes effect AFTER a connection
-        # is already established -- connect() itself had NO bound at all.
-        # If MySQL is slow or unable to accept a NEW connection (e.g.
-        # stale connections accumulated from earlier test runs, one of
-        # which was hard-killed via Ctrl+C without a clean close), this
-        # call could hang indefinitely with zero protection, completely
-        # invisible to the statement-timeout safety net documented above.
-        # Also used by cost_estimator.py's explain_query(), which reuses
-        # this same function -- so this one fix protects cost_check_node
-        # AND execute_node simultaneously, not just one of them.
+        # Bound the connect itself: the per-statement MAX_EXECUTION_TIME
+        # set later only applies once a connection exists, so without this
+        # a MySQL server slow to accept new connections would hang the
+        # call indefinitely. explain_query() reuses this function, so the
+        # bound covers both the cost check and execution.
         connect_timeout=10,
     )
 
 
 def execute_sql(sql: str, role: str) -> dict:
-    """Returns:
-    {
-        "success": bool, "columns": list[str], "rows": list[dict],
-        "row_count": int, "execution_time_ms": float, "error": str | None,
-    }
+    """Validate a statement against the policy floor, then execute it
+    against the database on the requester's role tier, with an injected
+    row limit and a session statement timeout.
+
+    Parameters
+    ----------
+    sql : str (required)
+        The SQL statement to run. An empty or whitespace-only string is
+        rejected without a DB round-trip.
+    role : str (required)
+        The requester's business role, used to pick the DB tier.
+
+    Returns
+    -------
+    dict
+        ``{"success": bool, "columns": list[str], "rows": list[dict],
+        "row_count": int, "execution_time_ms": float, "error": str |
+        None, "error_source": str | None}``. ``error_source`` is one of
+        ``"validation"``, ``"policy_floor"``, ``"timeout"`` or
+        ``"database"`` on failure, and ``None`` on success.
+
+    Example
+    -------
+    >>> execute_sql("SELECT COUNT(*) AS n FROM customers", role="teller")
+    {'success': True, 'columns': ['n'], 'rows': [{'n': 12000}], 'row_count': 1, ...}
     """
     stripped = sql.strip()
     if not stripped:
@@ -192,16 +212,12 @@ def execute_sql(sql: str, role: str) -> dict:
         elapsed_ms = (time.perf_counter() - start) * 1000
         error_code = e.args[0] if e.args else None
 
-        # Codes observed/documented for MAX_EXECUTION_TIME interruption --
-        # 1317 (ER_QUERY_INTERRUPTED, the code actually observed in real
-        # testing) and 3024 (the code MySQL's own docs name for this
-        # specifically, kept as a second match in case a different MySQL
-        # version surfaces it instead). Detected explicitly so this gets
-        # a distinct, structured error_source -- not just folded into the
-        # generic "database" bucket -- and a genuinely descriptive
-        # message, not just the raw MySQL text. A future explainability
-        # layer should be able to branch on error_source structurally,
-        # not by parsing error strings.
+        # MySQL codes for a MAX_EXECUTION_TIME interruption: 1317
+        # (ER_QUERY_INTERRUPTED) and 3024 (the code MySQL's docs name for
+        # this specifically); both are matched to cover version
+        # differences. Handled explicitly so a timeout gets its own
+        # error_source and an actionable message rather than the generic
+        # "database" bucket and raw MySQL text.
         if error_code in (1317, 3024):
             timeout_seconds = float(os.getenv("DB_QUERY_TIMEOUT_SECONDS", 60))
             formatted_error = (
@@ -217,9 +233,9 @@ def execute_sql(sql: str, role: str) -> dict:
                      "execution_time_ms": round(elapsed_ms, 2), "error": formatted_error,
                      "error_source": "timeout"}
 
-        # pymysql exceptions carry (error_code, error_message) in .args --
-        # extract them explicitly for a clean, consistent message instead
-        # of relying on the exception's default tuple-ish __str__.
+        # pymysql exceptions carry (error_code, error_message) in .args;
+        # format them explicitly for a consistent message rather than
+        # relying on the exception's default __str__.
         if len(e.args) >= 2:
             formatted_error = f"MySQL error {e.args[0]}: {e.args[1]}"
         else:

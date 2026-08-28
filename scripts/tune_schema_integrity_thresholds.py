@@ -1,20 +1,13 @@
 """
-Tunes schema_integrity's is_report_like thresholds (min_tables, min_columns)
-against the labeled eval set in eval_data/schema_integrity_eval.json, and
-writes the winning combination to config/guardrail_thresholds.json.
-
-To retune against real-world data: replace eval_data/schema_integrity_eval.json
-with real, labeled query examples (same {"sql", "expected_report_like"}
-format) and rerun this script. schema_integrity.py itself never needs to
-change -- it just reads whatever ends up in the config file.
-
-Optimization priority (mirrors the retrieval threshold tuning in
-scripts/evaluate_schema_retrieval.py): NEVER misclassify a genuinely
-narrow/targeted query as report-like -- doing so would suppress a flag
-that should have fired, which is the worse error for a security control.
-Among threshold combinations that make zero such misses, pick the one
-that correctly recognizes the most genuine reports (minimizing noisy
-false flags on legitimate wide/aggregate queries).
+Tunes schema_integrity's ``is_report_like`` thresholds (``min_tables``,
+``min_columns``) against the labeled eval set in
+eval_data/schema_integrity_eval.json and writes the winning combination
+to config/guardrail_thresholds.json. The optimization priority is to
+never classify a genuinely narrow query as report-like (which would
+suppress a flag that should have fired); among combinations with zero
+such misses, it picks the one that recognizes the most genuine reports.
+Retuning against real data is a matter of replacing the eval-data file
+and rerunning.
 
 Usage:
     python scripts/tune_schema_integrity_thresholds.py
@@ -37,9 +30,30 @@ CANDIDATE_MIN_COLUMNS = [3, 4, 5, 6, 7]
 
 
 def is_report_like(parsed: dict, min_tables: int, min_columns: int) -> bool:
-    """Same formula as schema_integrity.compute_schema_integrity(), with
-    min_tables/min_columns as parameters instead of fixed config reads --
-    lets us sweep candidate values without touching the real module."""
+    """Evaluate the report-like formula with the thresholds as
+    parameters, so candidate values can be swept without touching
+    schema_integrity.py.
+
+    Parameters
+    ----------
+    parsed : dict (required)
+        A ``parse_query`` result.
+    min_tables : int (required)
+        Minimum table count for the structural signal.
+    min_columns : int (required)
+        Minimum column count for the structural signal.
+
+    Returns
+    -------
+    bool
+        ``True`` if the query aggregates/groups, or meets both the table
+        and column thresholds.
+
+    Example
+    -------
+    >>> is_report_like(parse_query("SELECT grade, COUNT(*) FROM loans GROUP BY grade"), 2, 5)
+    True
+    """
     tables = parsed.get("tables", [])
     columns = parsed.get("columns", [])
     has_group_by = parsed.get("has_group_by", False)
@@ -52,12 +66,50 @@ def is_report_like(parsed: dict, min_tables: int, min_columns: int) -> bool:
 
 
 def load_eval_set():
+    """Load the labeled schema-integrity eval examples.
+
+    Returns
+    -------
+    list
+        The ``examples`` list from
+        eval_data/schema_integrity_eval.json, each item a dict with
+        ``sql`` and ``expected_report_like``.
+
+    Example
+    -------
+    >>> load_eval_set()[0]
+    {'sql': 'SELECT ...', 'expected_report_like': True}
+    """
     with open(EVAL_PATH) as f:
         data = json.load(f)
     return data["examples"]
 
 
 def evaluate_combo(examples, min_tables, min_columns):
+    """Score one ``(min_tables, min_columns)`` combination on the eval
+    set.
+
+    Parameters
+    ----------
+    examples : list (required)
+        The labeled eval examples.
+    min_tables : int (required)
+        Candidate table threshold.
+    min_columns : int (required)
+        Candidate column threshold.
+
+    Returns
+    -------
+    tuple
+        ``(misses_on_narrow, report_recall)`` -- the count of narrow
+        queries wrongly classified as report-like, and the fraction of
+        genuine reports correctly recognized.
+
+    Example
+    -------
+    >>> evaluate_combo(examples, 2, 5)
+    (0, 0.9)
+    """
     misses_on_narrow = 0
     correct_on_report = 0
     total_true_report = 0
@@ -80,6 +132,20 @@ def evaluate_combo(examples, min_tables, min_columns):
 
 
 def main():
+    """Sweep the candidate threshold grid and write the best combination
+    to the guardrail config.
+
+    Returns
+    -------
+    None
+        Prints the sweep table and, unless no combination achieved zero
+        narrow misses, writes the ``schema_integrity`` section of
+        config/guardrail_thresholds.json.
+
+    Example
+    -------
+    >>> main()  # run as a script
+    """
     examples = load_eval_set()
     print(f"Eval set: {len(examples)} labeled queries\n")
     print(f"{'min_tables':>10} {'min_columns':>12} {'narrow misses':>14} {'report recall':>14}")

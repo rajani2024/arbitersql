@@ -1,24 +1,13 @@
 """
-Schema integrity detector.
-
-Ported concept from the thesis's compute_schema_integrity(): distinguishes
-a query that LOOKS like a legitimate report/analytics query from a
-narrow, ad-hoc-looking query that happens to touch a high-sensitivity
-table.
-
-is_report_like logic (adapted from the thesis, one deliberate deviation):
-the thesis treated "3+ tables joined" as sufficient on its own, regardless
-of column count. That has a real gap -- a narrow chain lookup touching 3
-tables but selecting only 1-2 columns (e.g. tracing one customer's late
-payment through customers -> loans -> loan_payments) isn't report-shaped
-at all, and shouldn't get a free pass just because it happens to touch 3
-tables. Here, table count and column count are required TOGETHER (AND,
-not OR) as the structural signal; GROUP BY remains an independent trigger
-on its own, same as the thesis.
-
-Simplified from the thesis the same way plausibility.py was: no learned
-co-occurrence statistics -- sensitivity tiers come directly from
-policy_catalog.py, which we authored.
+Schema-integrity detector: it distinguishes a query shaped like a
+legitimate report or analytics query from a narrow, ad-hoc query that
+touches a high-sensitivity table, and produces a deviation score the
+guardrail can act on. A query counts as report-like if it aggregates or
+groups, or if it touches at least ``REPORT_LIKE_MIN_TABLES`` tables and
+selects at least ``REPORT_LIKE_MIN_COLUMNS`` columns (both conditions
+required together, so a wide-looking table count alone does not earn a
+pass for a narrow column list). Table sensitivity tiers come directly
+from policy_catalog.py; there are no learned co-occurrence statistics.
 """
 
 import sys
@@ -35,9 +24,34 @@ REPORT_LIKE_MIN_COLUMNS = get_threshold("schema_integrity", "min_columns", defau
 
 
 def compute_schema_integrity(parsed: dict) -> dict:
-    # Defensive: malformed/missing input should never crash or silently
-    # misbehave -- treat as "nothing to evaluate," not flagged. Absence
-    # of data is not evidence of suspicious behavior.
+    """Score how far a query's shape deviates from a report/analytics
+    query when it touches high-sensitivity tables.
+
+    Parameters
+    ----------
+    parsed : dict (required)
+        A ``parse_query`` result. Malformed or missing input is treated
+        as "nothing to evaluate" and returns an unflagged zero result.
+
+    Returns
+    -------
+    dict
+        ``{"is_report_like": bool, "high_sensitivity_tables_touched":
+        list[str], "deviation_score": float, "flagged": bool, "reason":
+        str | None}``. ``deviation_score`` is 0.0 unless the query is
+        both not report-like and touches a HIGH-sensitivity table in a
+        multi-table query; ``flagged`` is ``deviation_score > 0``.
+
+    Example
+    -------
+    >>> compute_schema_integrity(parse_query(
+    ...     "SELECT c.customer_id, cp.fico_range_low FROM customers c "
+    ...     "JOIN credit_profile cp ON c.customer_id = cp.customer_id"))
+    {'is_report_like': False, 'high_sensitivity_tables_touched': ['credit_profile'], 'deviation_score': 0.6, 'flagged': True, 'reason': '...'}
+    """
+    # Malformed or missing input is treated as "nothing to evaluate"
+    # rather than flagged: absence of data is not evidence of suspicious
+    # behavior.
     if not parsed or not isinstance(parsed, dict):
         return {
             "is_report_like": False,
@@ -63,11 +77,10 @@ def compute_schema_integrity(parsed: dict) -> dict:
     if is_report_like or not touches_high_sensitivity:
         deviation_score = 0.0
     else:
-        # Principled, not hand-picked: how far short of the SAME
-        # evidence-tuned threshold (REPORT_LIKE_MIN_COLUMNS) this query
-        # falls. 1 column short of the bar -> low deviation; far short
-        # -> high deviation. Reuses the already-validated threshold as
-        # the reference point rather than inventing new weights.
+        # Deviation is measured as the fractional shortfall against the
+        # same tuned thresholds used for the report-like test, so a query
+        # one column short scores low and one far short scores high,
+        # without introducing separate weights.
         num_columns = len(columns) if columns != ["*"] else REPORT_LIKE_MIN_COLUMNS
         column_shortfall = max(0.0, (REPORT_LIKE_MIN_COLUMNS - num_columns) / REPORT_LIKE_MIN_COLUMNS)
         table_shortfall = (
@@ -103,9 +116,9 @@ if __name__ == "__main__":
         "SELECT role, COUNT(*) FROM bank_employees GROUP BY role;",
         # narrow (2 columns) but has GROUP BY -- should NOT flag despite few columns (GROUP BY alone is sufficient)
         "SELECT c.addr_state, AVG(cp.fico_range_low) FROM customers c JOIN credit_profile cp ON c.customer_id = cp.customer_id GROUP BY c.addr_state;",
-        # THE GAP CASE: narrow 3-table chain, few columns, no GROUP BY -- must still flag
-        # (touches credit_profile via customers, and previously would have
-        # wrongly passed under "3+ tables is sufficient" alone)
+        # Narrow 3-table chain, few columns, no GROUP BY: must still flag,
+        # since it touches credit_profile and a high table count alone is
+        # not enough to be report-like.
         "SELECT c.customer_id, cp.fico_range_low FROM customers c JOIN credit_profile cp ON c.customer_id = cp.customer_id JOIN loans l ON c.customer_id = l.customer_id WHERE l.loan_status = 'Charged Off';",
     ]
     for q in test_queries:

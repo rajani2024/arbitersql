@@ -1,10 +1,9 @@
 """
-Day 3 — Step 0: Sanity check the Anthropic API connection.
-
-Just confirms the API key, billing, and network path all work before we
-build anything real on top of it. If this fails, nothing downstream will
-work either -- better to catch that here with a clear error than debug it
-buried inside agent code later.
+Sanity check for the Anthropic API connection. It validates that
+``ANTHROPIC_API_KEY`` is set (and not the placeholder), sends one small
+message to Claude, and prints the response and token usage, so that a
+key/billing/network problem surfaces here with a clear error rather
+than inside agent code later.
 
 Usage:
     python scripts/test_claude_connection.py

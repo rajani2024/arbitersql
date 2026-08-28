@@ -1,18 +1,11 @@
 """
-rejected_node — handles the BLOCK path.
-
-Reads from State: policy_verdict, user_id
-Writes to State: final_status, final_message
-
-Deliberately simple and permanent -- unlike flagged_pending_node (a
-placeholder awaiting the real retry agent), this genuinely IS the
-finished behavior for a hard block: there's nothing more to decide,
-just report why.
-
-Also records this rejection into the Task 3 rejection-pattern tracker --
-a BLOCK is a genuine rejection outcome, same as abandon/cost-catastrophic/
-human-rejected, and needs to be visible to that pattern analysis for the
-same reason all 5 terminal rejection points do.
+The terminal graph node for the BLOCK path. There is nothing left to
+decide here: it sets ``final_status`` and ``final_message`` from the
+guardrail verdict's reasons. It also records the block into the
+rejection-pattern tracker (as ``plausibility_block`` or ``rbac_block``,
+depending on which detector fired), since a block is a genuine rejection
+outcome that the pattern analysis needs to see. It reads
+``policy_verdict`` and ``user_id`` from State.
 """
 
 import sys
@@ -24,13 +17,32 @@ from rejection_pattern import record_and_evaluate_rejection
 
 
 def rejected_node(state: dict) -> dict:
+    """Finalize a blocked query and record the block in the
+    rejection-pattern tracker.
+
+    Parameters
+    ----------
+    state : dict (required)
+        The current graph State. Reads ``policy_verdict`` and
+        ``user_id``.
+
+    Returns
+    -------
+    dict
+        A State update with ``final_status`` ``"blocked"``,
+        ``final_message``, and ``rejection_pattern_result``.
+
+    Example
+    -------
+    >>> rejected_node({"user_id": "teller_demo_1", "policy_verdict": {"action": "block", "reasons": ["Operation 'UPDATE' is not permitted for role 'teller'."], "detector_results": {"role_policy": {}}}})
+    {'final_status': 'blocked', 'final_message': "Query blocked: Operation 'UPDATE' is not permitted for role 'teller'.", 'rejection_pattern_result': {...}}
+    """
     reasons = "; ".join(state["policy_verdict"]["reasons"])
 
-    # Which detector caused the block determines the category --
-    # "plausibility" is only present in detector_results once RBAC has
-    # already passed (context_policy_engine.py returns immediately on an
-    # RBAC block, before plausibility ever runs) -- so its presence
-    # unambiguously means plausibility, not RBAC, was what blocked here.
+    # The category depends on which detector blocked. "plausibility"
+    # appears in detector_results only after RBAC has passed (an RBAC
+    # block returns before plausibility runs), so its presence
+    # unambiguously means plausibility was the cause.
     detector_results = state["policy_verdict"].get("detector_results", {})
     if "plausibility" in detector_results:
         category = "plausibility_block"

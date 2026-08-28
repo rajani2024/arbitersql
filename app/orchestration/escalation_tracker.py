@@ -1,22 +1,12 @@
 """
-escalation_tracker.py — a small, deliberately simple, human-readable
-tracking layer for pending human-review escalations.
-
-WHY this exists, separate from LangGraph's own checkpoint data: the raw
-checkpoint keys are real and correct, but require decoding base64
-blobs and understanding LangGraph's internal channel/task vocabulary
-just to answer a simple question -- "who is this pending for, and
-why?" (confirmed directly, by hand, against real redis-cli output).
-This layer stores exactly that, in plain fields we chose ourselves,
-decoupled from LangGraph's internal representation (so it won't break
-on a library upgrade), and gives Task 6's eventual audit trail a
-natural head start.
-
-Uses a plain Redis HASH via a normal redis.Redis client -- deliberately
-NOT going through the RedisSaver/checkpointer machinery (this is our
-own bookkeeping, not a LangGraph checkpoint), and deliberately NOT
-relying on RedisJSON for this piece -- keeps this decoupled from the
-Redis Stack requirement that only the checkpointer itself actually needs.
+A small, human-readable tracking layer for pending human-review
+escalations. LangGraph's own checkpoint data can answer "who is this
+pending for, and why?" only by decoding base64 blobs and its internal
+channel vocabulary, so this module stores that information in plain
+fields of its own, decoupled from LangGraph's representation. It uses a
+plain Redis HASH via a normal ``redis.Redis`` client rather than the
+checkpointer machinery or RedisJSON, so it does not depend on the Redis
+Stack modules that only the checkpointer needs.
 """
 
 import time
@@ -28,10 +18,49 @@ KEY_PREFIX = "pending_escalation:"
 
 
 def _get_client():
+    """Return a new Redis client configured for the tracker's host/port.
+
+    Returns
+    -------
+    redis.Redis
+        A client with ``decode_responses=True``.
+
+    Example
+    -------
+    >>> _get_client().ping()
+    True
+    """
     return redis.Redis(host=REDIS_HOST, port=REDIS_PORT, decode_responses=True)
 
 
 def mark_pending(thread_id: str, question: str, sql: str, role: str, user_id: str, reasoning: str) -> None:
+    """Write (or overwrite) the pending-escalation record for a thread.
+
+    Parameters
+    ----------
+    thread_id : str (required)
+        The graph execution's thread id; the record's key.
+    question : str (required)
+        The original natural-language question.
+    sql : str (required)
+        The SQL awaiting review.
+    role : str (required)
+        The requester's role.
+    user_id : str (required)
+        The requester's identifier.
+    reasoning : str (required)
+        Why the query was escalated.
+
+    Returns
+    -------
+    None
+        Stores a Redis hash with the given fields plus a ``paused_at``
+        UTC timestamp.
+
+    Example
+    -------
+    >>> mark_pending("t-1", "How many customers?", "SELECT ...", "loan_officer", "u1", "novel access")
+    """
     client = _get_client()
     key = f"{KEY_PREFIX}{thread_id}"
     client.hset(key, mapping={
@@ -46,6 +75,23 @@ def mark_pending(thread_id: str, question: str, sql: str, role: str, user_id: st
 
 
 def get_pending(thread_id: str):
+    """Read the pending-escalation record for a thread.
+
+    Parameters
+    ----------
+    thread_id : str (required)
+        The thread id to look up.
+
+    Returns
+    -------
+    dict | None
+        The stored fields, or ``None`` if there is no pending record.
+
+    Example
+    -------
+    >>> get_pending("t-1")
+    {'thread_id': 't-1', 'question': '...', 'sql': '...', 'role': 'loan_officer', ...}
+    """
     client = _get_client()
     key = f"{KEY_PREFIX}{thread_id}"
     data = client.hgetall(key)
@@ -53,6 +99,19 @@ def get_pending(thread_id: str):
 
 
 def list_all_pending() -> list:
+    """List every pending-escalation record currently stored.
+
+    Returns
+    -------
+    list
+        A list of record dicts, one per pending thread; empty when there
+        are none.
+
+    Example
+    -------
+    >>> list_all_pending()
+    [{'thread_id': 't-1', ...}, {'thread_id': 't-2', ...}]
+    """
     client = _get_client()
     records = []
     for key in client.scan_iter(match=f"{KEY_PREFIX}*"):
@@ -63,6 +122,23 @@ def list_all_pending() -> list:
 
 
 def clear_pending(thread_id: str) -> None:
+    """Delete the pending-escalation record for a thread, once it has
+    been resolved.
+
+    Parameters
+    ----------
+    thread_id : str (required)
+        The thread id whose record to remove.
+
+    Returns
+    -------
+    None
+        Deletes the Redis key; a no-op if it does not exist.
+
+    Example
+    -------
+    >>> clear_pending("t-1")
+    """
     client = _get_client()
     key = f"{KEY_PREFIX}{thread_id}"
     client.delete(key)

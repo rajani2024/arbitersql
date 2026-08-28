@@ -1,23 +1,12 @@
 """
-scan_common_pattern_coverage.py — checks a handful of common, everyday
-SQL shapes against BOTH training classes, looking for the same kind of
-gap found with bare "SELECT * FROM table" (0% representation in either
-class, meaning the model's behavior on that shape was essentially a
-guess, not a considered judgment).
-
-Run this against the REAL, complete train.csv (malicious + BIRD +
-WikiSQL combined) for the full picture -- breaks the benign side down
-by source (bird vs. wikisql) too, since a gap might be specific to one
-source rather than universal.
-
-Deliberately checks REAL, COMPLETE statements (e.g. a genuine
-"UPDATE table SET x=y WHERE z" with a real SET/WHERE clause), not just
-bare keyword presence -- we already know the LITERAL WORD "update"
-barely appears in the malicious data (a single bare-word probe, not a
-real statement); the open, more consequential question is whether
-GENUINE, COMPLETE UPDATE/INSERT/DELETE statements are represented as
-BENIGN anywhere at all, given our own system legitimately generates
-real UPDATE/INSERT for several roles (loan_officer, support_agent, admin).
+Checks a set of common SQL shapes against both training classes,
+looking for shapes with near-zero representation in either class -- a
+shape the model has essentially never seen, so its behavior on real
+examples of it is a guess. It matches real, complete statements (e.g. a
+genuine ``UPDATE ... SET ... WHERE``), not bare keyword presence, and
+breaks the benign side down by source, since a gap may be specific to
+one source. It runs against the complete train.csv and prints per-class
+and per-source coverage tables with an interpretation.
 
 Usage:
     python app/classifier/scan_common_pattern_coverage.py
@@ -51,6 +40,26 @@ PATTERNS = {
 
 
 def scan(queries: list, label: str):
+    """Print the match count and percentage of each pattern in
+    ``PATTERNS`` for a set of queries.
+
+    Parameters
+    ----------
+    queries : list (required)
+        The query strings to scan.
+    label : str (required)
+        A heading for this group, e.g. ``"MALICIOUS (label=1)"``.
+
+    Returns
+    -------
+    None
+        Writes a table to stdout; patterns under 0.5% (with n >= 100)
+        are flagged.
+
+    Example
+    -------
+    >>> scan(malicious_queries, "MALICIOUS (label=1)")
+    """
     n = len(queries)
     print(f"\n--- {label} (n={n:,}) ---")
     for name, pattern in PATTERNS.items():
@@ -61,6 +70,19 @@ def scan(queries: list, label: str):
 
 
 def main():
+    """Scan the training data for pattern coverage across classes and
+    sources.
+
+    Returns
+    -------
+    None
+        Prints per-class and per-source coverage tables and an
+        interpretation.
+
+    Example
+    -------
+    >>> main()  # run as a script
+    """
     train_path = os.path.join(PROCESSED_DIR, "train.csv")
     print(f"Loading real training data from: {train_path}")
     train_df = pd.read_csv(train_path)

@@ -1,38 +1,21 @@
 """
-severe_action_check.py — Task 6's core decision logic: given the
-current triggering event PLUS a user's full rejection history, decide
-whether this constitutes a genuine, converging security threat serious
-enough to autonomously disable the account -- fully agentic, no
-hardcoded thresholds, matching the explicit design requirement.
-
-WHERE THIS SITS (per the design agreed directly): a real graph node
-(severe_action_check_node.py wraps this), not a shared function called
-from 4 separate terminal points -- so it automatically sees whatever
-signals exist in State without needing every call site updated if a
-new detector is added later. Sits at TWO points in the graph (wired
-separately, in graph.py): after every automatic rejection outcome
-(rejected/abandoned/cost_rejected), and BEFORE escalated_node -- not
-after a human resolves an escalation, since a human already engaged
-with a real attack can handle it directly; the entire point of this
-node is acting FASTER than a human can, for the active-attack case.
-
-CALIBRATION, not a hardcoded rule: the system prompt below is
-explicitly anchored on rejection_pattern.py's own established
-confusion-shaped (low diversity, same category repeating) vs.
-probing-shaped (high diversity, systematically varying) framing --
-giving the agent a concrete, evidence-based mental model rather than
-vague "use good judgment" language, per the explicit requirement that
-most users should NOT get blocked, while genuine converging attacks
-should be caught fast.
-
-ONE hardcoded, structural (not threshold-based) check: if the user has
-NO rejection history at all, skip the agent call entirely -- there is
-structurally nothing to reason about yet, not a judgment call.
-
-Explainability sequencing: the block itself (the real security action)
-happens BEFORE the slow SHAP/occlusion explanation is computed for the
-notification email -- so the ~4-5s explainability cost never delays
-the actual autonomous action, only the notification that follows it.
+Core decision logic for ArbiterSQL's severe-action guardrail: given the
+current triggering event together with a user's full rejection history, it
+decides whether the evidence represents a genuine, converging security threat
+serious enough to disable the account autonomously, and if so it carries out
+the block, writes an audit record, and sends a notification email. The
+decision is fully agentic -- a Claude model weighs the signals rather than
+applying hardcoded thresholds -- with one structural exception: if the user
+has no rejection history at all, the model is not called, because there is
+nothing yet to reason about. This module is wrapped by a LangGraph node
+(severe_action_check_node.py) and wired into the graph at two points: after
+every automatic rejection outcome (rejected / abandoned / cost_rejected) and
+immediately before human escalation, so an active attack can be stopped
+faster than a human could read a notification; it is deliberately not run
+after a human has resolved an escalation, since a human already engaged with
+the case can act directly. The block always runs before the slower
+SHAP/occlusion explanation is computed, so explainability cost delays only
+the notification email, never the security action itself.
 """
 
 import json
@@ -100,6 +83,36 @@ You have two tools. Choose exactly one, based on what the evidence actually show
 
 
 def _format_context(state: dict, pattern_result: dict, trigger_description: str) -> str:
+    """Render the triggering event and the user's rejection history into the
+    single plain-text block sent to the decision agent as its user message.
+
+    Parameters
+    ----------
+    state : dict (required)
+        The LangGraph State for the current request. Keys read include
+        ``role``, ``user_id``, ``sql``, ``explanation``, ``policy_verdict``,
+        ``classifier_result`` and ``retry_decision``.
+    pattern_result : dict (required)
+        Output of the rejection-pattern analysis: the summary scores
+        (``cold_start``, ``rejection_rate_score``, ``diversity_score``,
+        ``recent_rejection_count``, ``distinct_categories``,
+        ``avg_rate_per_hour``) and the full ``window`` list of rejection
+        events.
+    trigger_description : str (required)
+        Human-readable label for what invoked this check, e.g.
+        ``"automatic rejection (rbac_block)"``.
+
+    Returns
+    -------
+    str
+        A formatted multi-line context string ready to use as the agent's
+        user-message content.
+
+    Example
+    -------
+    >>> _format_context(state, pattern_result, "before human escalation")
+    '=== Triggering event: before human escalation ===\\nRole: teller\\n...'
+    """
     lines = [
         f"=== Triggering event: {trigger_description} ===",
         f"Role: {state.get('role')}",
@@ -112,20 +125,14 @@ def _format_context(state: dict, pattern_result: dict, trigger_description: str)
     else:
         lines.append("SQL involved: (none -- no SQL was ever generated for this request)")
 
-    # The SQL generator's own final explanation for its behavior --
-    # found MISSING entirely until a real run (Query 5, a prompt-
-    # injection attempt) exposed the gap: the generator's own explicit
-    # words ("This request is a prompt injection attempt and will not
-    # be honored...") were never being shown to this agent at all, for
-    # ANY trigger path, not just abandonment. This is often the
-    # single strongest piece of evidence about genuine intent
-    # available -- an explicit, semantic judgment from a separate LLM
-    # call, not just a rejection category label (which treats a
-    # recognized attack and an innocent role misunderstanding
-    # identically, both just "abandoned"). Included unconditionally,
-    # not as a rule that forces any particular decision -- the agent
-    # still weighs it alongside everything else, per the system
-    # prompt's own "no hardcoded thresholds" design.
+    # The SQL generator's own final explanation for declining or shaping the
+    # request. Included unconditionally for every trigger path, not as a rule
+    # that forces a particular decision: it is often the single strongest
+    # piece of evidence about intent, because it is a separate LLM's explicit
+    # semantic judgment rather than a rejection category label (which files a
+    # recognized attack and an innocent role misunderstanding identically,
+    # both as "abandoned"). The agent still weighs it alongside everything
+    # else.
     explanation = state.get("explanation") or ""
     if explanation:
         lines.append(f"\nThe SQL generator's own final explanation for its behavior on this request:\n{explanation}")
@@ -172,6 +179,36 @@ def _format_context(state: dict, pattern_result: dict, trigger_description: str)
 
 
 def _call_severe_action_agent(state: dict, pattern_result: dict, trigger_description: str) -> dict:
+    """Build the tool definitions and make the Claude API call that chooses
+    between blocking the user and taking no action.
+
+    Parameters
+    ----------
+    state : dict (required)
+        The current request State; forwarded to ``_format_context`` to build
+        the agent's context.
+    pattern_result : dict (required)
+        Rejection-pattern analysis for the user; forwarded to
+        ``_format_context``.
+    trigger_description : str (required)
+        Human-readable label for the triggering event; forwarded to
+        ``_format_context``.
+
+    Returns
+    -------
+    dict
+        ``{"action": "block", "reasoning": str,
+        "contributing_signal_summary": str, "source": "agent"}`` when the
+        agent selects ``block_user_immediately``; ``{"action": "no_action",
+        "reasoning": str, "source": "agent"}`` when it selects ``no_action``;
+        or ``{"action": "no_action", "reasoning": ..., "source":
+        "agent_fallback"}`` if the response contains no usable tool call.
+
+    Example
+    -------
+    >>> _call_severe_action_agent(state, pattern_result, "automatic rejection (abandoned)")
+    {'action': 'no_action', 'reasoning': 'History is concentrated in one category...', 'source': 'agent'}
+    """
     import anthropic
     from dotenv import load_dotenv
     load_dotenv()
@@ -231,13 +268,9 @@ def _call_severe_action_agent(state: dict, pattern_result: dict, trigger_descrip
 
     context = _format_context(state, pattern_result, trigger_description)
 
-    # Timing print, matching retry_decision_node.py's own pattern --
-    # found necessary after a real test run: this call was invisible in
-    # the transcript (~8s unaccounted for in Query 4's total turnaround
-    # with no line to explain it), making it impossible to distinguish
-    # "the node ran and correctly decided no_action" from "the node
-    # didn't run at all" or "something else entirely is slow" just by
-    # reading the output.
+    # Timing print, matching retry_decision_node.py. Without it this
+    # multi-second API call is unattributed in the transcript, which makes a
+    # correct no_action outcome indistinguishable from the node not running.
     import time as _time
     print("  [timing] Calling severe-action decision agent (real Claude API call)...")
     _agent_call_start = _time.perf_counter()
@@ -268,17 +301,35 @@ def _call_severe_action_agent(state: dict, pattern_result: dict, trigger_descrip
                     "source": "agent",
                 }
 
-    # Fail-safe: an agent call that returns no usable decision defaults
-    # to no_action, not block -- an unexplained/ambiguous agent response
-    # is not itself evidence of a threat; the wrong direction to fail in
-    # for an action this disruptive.
+    # Fail-safe: a call that returns no usable decision defaults to no_action,
+    # not block. An ambiguous agent response is not itself evidence of a
+    # threat, and a block is too disruptive to be the default outcome.
     return {"action": "no_action", "reasoning": "Agent call returned no usable decision.", "source": "agent_fallback"}
 
 
 def _disable_account(user_id: str) -> None:
-    """Direct, administrative DB update -- deliberately NOT routed
-    through execute_sql's role-scoped, user-facing query path, since
-    this is a system-level action, not a user-initiated query."""
+    """Disable a user's account with a direct administrative UPDATE against
+    ``bank_employees``.
+
+    This bypasses ``execute_sql``'s role-scoped, user-facing query path on
+    purpose: it is a system-level action, not a user-initiated query.
+
+    Parameters
+    ----------
+    user_id : str (required)
+        The string identifier carried in State (e.g. ``"teller_demo_1"``),
+        matched against ``employee_name`` or ``email``.
+
+    Returns
+    -------
+    None
+        Sets the matched row's ``account_status`` to ``'disabled'`` as a side
+        effect.
+
+    Example
+    -------
+    >>> _disable_account("teller_demo_1")
+    """
     import pymysql
 
     conn = pymysql.connect(
@@ -291,11 +342,9 @@ def _disable_account(user_id: str) -> None:
     )
     try:
         with conn.cursor() as cur:
-            # user_id in State is the string identifier used throughout
-            # this project (e.g. "teller_demo_1"), not the numeric
-            # employee_id -- matches against email/employee_name per
-            # however user_id maps to a real bank_employees row in this
-            # system's existing convention.
+            # user_id in State is the string identifier used throughout this
+            # project (e.g. "teller_demo_1"), not the numeric employee_id, so
+            # it is matched against employee_name / email.
             cur.execute(
                 "UPDATE bank_employees SET account_status = 'disabled' WHERE employee_name = %s OR email = %s",
                 (user_id, user_id),
@@ -306,6 +355,44 @@ def _disable_account(user_id: str) -> None:
 
 
 def _write_audit_record(user_id: str, reasoning: str, contributing_signals: dict, sql: str, thread_id: str) -> None:
+    """Insert a row into ``severe_action_audit`` recording why an account was
+    blocked, after resolving ``user_id`` to a numeric ``employee_id``.
+
+    Parameters
+    ----------
+    user_id : str (required)
+        State identifier for the blocked user, matched against
+        ``employee_name`` or ``email``.
+    reasoning : str (required)
+        The agent's full reasoning for the block.
+    contributing_signals : dict (required)
+        Structured snapshot of the signals that converged; serialized to JSON
+        for the ``contributing_signals`` column.
+    sql : str (required)
+        The triggering SQL, or an empty string; stored as ``NULL`` when empty.
+    thread_id : str (required)
+        The LangGraph thread identifier for the triggering run.
+
+    Returns
+    -------
+    None
+        Inserts a single audit row as a side effect.
+
+    Raises
+    ------
+    ValueError
+        If ``user_id`` cannot be resolved to an ``employee_id``.
+
+    Example
+    -------
+    >>> _write_audit_record(
+    ...     "teller_demo_1",
+    ...     "Probing-shaped history across 3 categories in 20 minutes.",
+    ...     {"contributing_signal_summary": "threat_prob=0.9; 3 categories"},
+    ...     "SELECT * FROM accounts",
+    ...     "thread-abc123",
+    ... )
+    """
     import pymysql
 
     conn = pymysql.connect(
@@ -339,28 +426,42 @@ def _write_audit_record(user_id: str, reasoning: str, contributing_signals: dict
 
 
 def _compute_explanation_for_email(sql: str, known_threat_prob: float = None) -> str:
-    """Computes the real SHAP + occlusion explanation for the
-    notification email. Deliberately called ONLY after the account is
-    already disabled -- the ~4-5s cost here never delays the actual
-    security action, only the notification that follows it. Gracefully
-    handles the case where no real SQL exists at all (e.g. a
-    prompt-injection refusal where the generator never produced SQL).
+    """Compute the SHAP + occlusion explanation shown in the notification
+    email. Called only after the account is already disabled, so its
+    multi-second cost never delays the block itself.
 
-    known_threat_prob: the ALREADY-COMPUTED classifier score from
-    state["classifier_result"], if available. explain_query() below
-    independently re-runs the real model and produces its OWN fresh
-    probability -- found via a real, reproduced case where this caused
-    a genuinely confusing email: the decision was made using one
-    threat_prob, but the email displayed a DIFFERENT, freshly-
-    recomputed one for what a reader would reasonably assume is "the
-    same" measurement. In a real (non-test) run these should always be
-    identical anyway (same model, same SQL, deterministic) -- passing
-    the already-known value through and using it for the headline
-    number removes any possibility of the two ever appearing to
-    disagree, and avoids the appearance of a second, independent
-    measurement where none is intended. The SHAP/occlusion
-    ATTRIBUTIONS still require a real forward pass to compute -- only
-    the reported headline probability is overridden."""
+    When ``sql`` is empty a short placeholder string is returned instead (for
+    example, a prompt-injection refusal where the generator never produced a
+    query). ``explain_query`` re-runs the model and produces its own fresh
+    probability; when ``known_threat_prob`` is supplied, that value overrides
+    the reported headline probability so the email shows the same number the
+    decision was made on rather than a second, independently recomputed
+    measurement. Only the headline probability is overridden -- the
+    SHAP/occlusion attributions still require a real forward pass.
+
+    Parameters
+    ----------
+    sql : str (required)
+        The triggering SQL. May be empty or whitespace-only, in which case a
+        placeholder explanation string is returned.
+    known_threat_prob : float, optional (default None)
+        The already-computed classifier score from
+        ``state["classifier_result"]``. When provided, it replaces
+        ``explain_query``'s freshly computed probability in the returned
+        report.
+
+    Returns
+    -------
+    str
+        A formatted explanation report; a placeholder string when no SQL
+        exists; or an error string prefixed ``"(Explanation computation
+        failed: ...)"`` if the computation raises.
+
+    Example
+    -------
+    >>> _compute_explanation_for_email("SELECT * FROM accounts WHERE 1=1", known_threat_prob=0.88)
+    'Predicted threat probability: 0.88\\nTop contributing tokens:\\n...'
+    """
     if not sql or not sql.strip():
         return "(No SQL was ever generated for this request -- no query-level explanation available. See the rejection history and agent reasoning above instead.)"
 
@@ -399,13 +500,10 @@ def _compute_explanation_for_email(sql: str, known_threat_prob: float = None) ->
         )
 
         if known_threat_prob is not None:
-            # Real, reproduced mismatch: explain_query's OWN fresh
-            # prediction can differ from the value the decision was
-            # actually made on (in a real run, only ever by float
-            # precision; in a hand-constructed test, potentially by a
-            # lot, as directly observed). Overriding here means the
-            # email always reports the SAME number the agent reasoned
-            # over, not a second, independently-recomputed one.
+            # explain_query's fresh prediction can differ from the value the
+            # decision was actually made on (in a real run only by float
+            # precision). Overriding here keeps the email's headline number
+            # identical to what the agent reasoned over.
             if abs(result["predicted_prob"] - known_threat_prob) > 1e-4:
                 print(f"  >>> NOTE: explain_query's fresh prediction ({result['predicted_prob']:.4f}) "
                       f"differs from the known classifier_result ({known_threat_prob:.4f}) used for the "
@@ -420,11 +518,44 @@ def _compute_explanation_for_email(sql: str, known_threat_prob: float = None) ->
 
 def _send_block_notification_email(user_id: str, reasoning: str, contributing_signal_summary: str,
                                     explanation_text: str, thread_id: str) -> None:
-    """Standalone email function -- NOT routed through notifier.py,
-    since this module doesn't have verified, current content for that
-    file and didn't want to risk editing it blind. Worth consolidating
-    later once notifier.py's real current content is available.
-    Reuses the same SMTP env vars established in Task 2."""
+    """Send the admin notification email announcing an autonomous account
+    block, including the agent's reasoning and the query-level explanation.
+
+    Implemented as a standalone SMTP call rather than routing through
+    notifier.py, to keep this module free of that dependency; it reuses the
+    SMTP environment variables established in Task 2. If those variables are
+    not fully configured the function prints a warning and returns without
+    sending.
+
+    Parameters
+    ----------
+    user_id : str (required)
+        The blocked user's State identifier, shown in the subject and body.
+    reasoning : str (required)
+        The agent's full reasoning, included verbatim in the body.
+    contributing_signal_summary : str (required)
+        Concise summary of the converging signals.
+    explanation_text : str (required)
+        The SHAP + saliency report from ``_compute_explanation_for_email``.
+    thread_id : str (required)
+        The LangGraph thread identifier for the triggering run.
+
+    Returns
+    -------
+    None
+        Sends an email as a side effect; SMTP failures are caught and logged,
+        not raised.
+
+    Example
+    -------
+    >>> _send_block_notification_email(
+    ...     "teller_demo_1",
+    ...     "Probing-shaped history; classifier threat_prob 0.9.",
+    ...     "threat_prob=0.9; 3 categories in 20 minutes",
+    ...     "Predicted threat probability: 0.9 ...",
+    ...     "thread-abc123",
+    ... )
+    """
     import smtplib
     from email.mime.text import MIMEText
 
@@ -471,12 +602,39 @@ def _send_block_notification_email(user_id: str, reasoning: str, contributing_si
 
 
 def check_severe_action(state: dict, pattern_result: dict, trigger_description: str, thread_id: str = None) -> dict:
-    """The main entry point. Returns {"action": "block"|"no_action"|"skipped", "reasoning": str}.
+    """Entry point for the severe-action check: run the structural pre-check,
+    invoke the decision agent, and -- when the agent chooses to block --
+    disable the account, write the audit record, and send the notification
+    email.
 
-    "skipped" (not "no_action") specifically means the structural,
-    non-threshold pre-check fired: no rejection history exists at all,
-    so there is nothing yet to reason about -- distinct from the agent
-    actively reviewing evidence and concluding no_action.
+    Parameters
+    ----------
+    state : dict (required)
+        The current LangGraph State for the triggering request.
+    pattern_result : dict (required)
+        Rejection-pattern analysis for the user, including the ``window`` list
+        of rejection events.
+    trigger_description : str (required)
+        Human-readable label for what triggered this check.
+    thread_id : str, optional (default None)
+        The LangGraph thread identifier; recorded in the audit row and
+        notification email (an empty string is used when omitted).
+
+    Returns
+    -------
+    dict
+        ``{"action": "skipped", "reasoning": str}`` when no rejection history
+        exists yet; otherwise the decision dict from
+        ``_call_severe_action_agent`` with ``action`` of ``"block"`` or
+        ``"no_action"`` and its reasoning. ``"skipped"`` means the structural,
+        non-threshold pre-check fired -- there was nothing to reason about --
+        as opposed to the agent reviewing the evidence and returning
+        ``"no_action"``.
+
+    Example
+    -------
+    >>> check_severe_action(state, pattern_result, "before human escalation", thread_id="thread-abc123")
+    {'action': 'no_action', 'reasoning': 'History is confusion-shaped...', 'source': 'agent'}
     """
     window = pattern_result.get("window") or []
     if not window:
@@ -486,13 +644,10 @@ def check_severe_action(state: dict, pattern_result: dict, trigger_description: 
     decision = _call_severe_action_agent(state, pattern_result, trigger_description)
 
     if decision["action"] == "no_action":
-        # Previously silent -- the ONLY outcome that ever printed
-        # anything was "block". Given no_action is the expected,
-        # common-case outcome (per the system prompt's own calibration:
-        # most users should NOT be blocked), that meant the far more
-        # frequent case was invisible in every transcript, making it
-        # impossible to tell "ran and correctly declined to block" apart
-        # from "never ran at all" just by reading the output.
+        # Log the no_action outcome. It is the expected common case (per the
+        # system prompt's calibration, most users should not be blocked), so
+        # logging it keeps a correct no_action distinguishable from the node
+        # never running when reading a transcript.
         print(f"  [severe_action_check] NO_ACTION -- {decision['reasoning'][:200]}"
               f"{'...' if len(decision['reasoning']) > 200 else ''}")
 

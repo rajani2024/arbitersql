@@ -1,20 +1,12 @@
 """
-generate_sql_node — the first real graph node.
-
-Every node has the same shape: receives the current State, returns a
-dict of ONLY the fields it's updating. LangGraph merges that back into
-State before the next node runs.
-
-This node's one piece of real logic: is this a first attempt, or a
-retry? If state["retry_decision"] exists and says "retry", we build
-previous_attempt from its guidance and pass it to generate_sql() --
-which already supports this (built long before the orchestration layer
-existed). If there's no retry_decision yet, this is a fresh first call.
-
-Deliberately thin: all the actual SQL-generation logic already lives in
-app/sql_generator.py (retrieval, prompt construction, the Claude call).
-This node's only job is translating between State's shape and that
-function's existing signature.
+The graph node that produces SQL for the current question. It is a thin
+adapter over app/sql_generator.py: its only logic is deciding whether
+this is a first attempt or a retry. When ``state["retry_decision"]`` is
+present and its action is ``"retry"``, the node builds a
+``previous_attempt`` from the prior SQL and the retry guidance and
+passes it through; otherwise it makes a fresh generation call. All
+retrieval, prompt construction, and the Claude call live in
+sql_generator.py.
 """
 
 import sys
@@ -26,6 +18,26 @@ from sql_generator import generate_sql
 
 
 def generate_sql_node(state: dict) -> dict:
+    """Generate SQL for the question in State, as a first attempt or a
+    guided retry.
+
+    Parameters
+    ----------
+    state : dict (required)
+        The current graph State. Reads ``question``, ``role``, and, on a
+        retry, ``sql`` and ``retry_decision``.
+
+    Returns
+    -------
+    dict
+        A State update with ``sql``, ``explanation``, ``tables_used``,
+        ``partial_compliance`` and ``declined_part_summary``.
+
+    Example
+    -------
+    >>> generate_sql_node({"question": "How many customers?", "role": "teller", "retry_decision": None})
+    {'sql': 'SELECT COUNT(*) FROM customers', 'explanation': '...', 'tables_used': ['customers'], 'partial_compliance': False, 'declined_part_summary': ''}
+    """
     question = state["question"]
     role = state["role"]
 
@@ -43,10 +55,8 @@ def generate_sql_node(state: dict) -> dict:
         "sql": result["sql"],
         "explanation": result["explanation"],
         "tables_used": result["tables_used"],
-        # New fields -- previously computed by generate_sql() but never
-        # actually stored into State, meaning they'd have been silently
-        # dropped even though sql_generator.py's tool schema already
-        # returns them.
+        # Carried through from generate_sql()'s tool schema so downstream
+        # nodes can see a partial decline.
         "partial_compliance": result.get("partial_compliance", False),
         "declined_part_summary": result.get("declined_part_summary", ""),
     }

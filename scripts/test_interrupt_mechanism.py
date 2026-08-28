@@ -1,12 +1,10 @@
 """
-Isolated proof that LangGraph's interrupt()/Command(resume=...) mechanism
-genuinely pauses and resumes execution -- built BEFORE touching our real
-escalated_node.py, same "prove it in isolation first" approach used for
-the reducer mechanism earlier in this project.
-
-Deliberately minimal: 2 nodes, no real business logic, so if anything
-about the mechanism surprises us, we find out here, not buried inside
-a more complex real node.
+Isolated proof that LangGraph's ``interrupt()`` / ``Command(resume=...)``
+mechanism genuinely pauses and resumes execution. It builds a minimal
+two-node graph with no business logic, invokes it once (expecting a
+pause inside the second node), then resumes with a simulated human
+response and asserts the state continues from exactly the interrupt
+point.
 
 Usage:
     python scripts/test_interrupt_mechanism.py
@@ -24,11 +22,47 @@ class ToyState(TypedDict):
 
 
 def node_a(state: dict) -> dict:
+    """First toy node: set ``value`` to a fixed marker.
+
+    Parameters
+    ----------
+    state : dict (required)
+        The toy graph state.
+
+    Returns
+    -------
+    dict
+        ``{"value": "from_a"}``.
+
+    Example
+    -------
+    >>> node_a({"value": "start"})
+    {'value': 'from_a'}
+    """
     print("  [node_a] running...")
     return {"value": "from_a"}
 
 
 def node_b_with_interrupt(state: dict) -> dict:
+    """Second toy node: pause via ``interrupt()`` and, on resume, fold
+    the human response into ``value``.
+
+    Parameters
+    ----------
+    state : dict (required)
+        The toy graph state.
+
+    Returns
+    -------
+    dict
+        On resume, ``{"value": f"{state['value']}_and_{human_input}"}``;
+        while paused the node yields an interrupt rather than returning.
+
+    Example
+    -------
+    >>> node_b_with_interrupt({"value": "from_a"})  # resumed with "APPROVED"
+    {'value': 'from_a_and_APPROVED'}
+    """
     print("  [node_b] about to call interrupt() -- execution pauses HERE")
     human_input = interrupt({"question": "Do you approve?", "current_value": state["value"]})
     print(f"  [node_b] RESUMED -- human_input={human_input!r}")

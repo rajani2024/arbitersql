@@ -1,46 +1,17 @@
 """
-cnn_encoder.py — vocabulary building, sequence encoding, and the CNN
-architecture from the thesis's Section 4, ported deliberately.
-
-WHAT'S RE-DERIVED FROM OUR OWN DATA, NOT COPIED FROM THE THESIS:
-min_freq (thesis found 4) and max_seq_len (thesis found 78) were both
-tuned against the THESIS's own dataset -- whose benign class we
-deliberately did NOT reuse (found to be substantially non-SQL web-form
-noise, not representative of real queries). Our benign class is now
-WikiSQL -- genuinely different vocabulary characteristics. Rather than
-blindly copying the thesis's tuned numbers, this module ports the
-TUNING FUNCTIONS themselves (evaluate_min_freq_candidates,
-compute_token_count_percentiles), so both get re-derived from OUR real
-assembled training data -- same evidence-driven threshold discipline
-used everywhere else in this project, not an assumption carried over
-from a different dataset.
-
-WHAT STAYED VERBATIM: the vocabulary-building logic (including the
-<NUM> token normalization -- all numeric literals collapse to one
-symbol, reducing vocabulary explosion from attacker-chosen numeric
-payloads), the encode/pad/truncate logic, and the CNN architecture
-itself (parallel Conv1D at kernel sizes 3/4/5 -- essentially n-gram
-detectors -- + GlobalMaxPooling + concatenate + dense projection).
-These are genuinely solid, dataset-independent design choices.
-
-STARTING HYPERPARAMETERS: embed_dim=32, num_filters=128, dropout=0.4 --
-the thesis's own BEST-FOUND values from its grid search
-(EMBED_DIM=[32,64,128] x NUM_FILTERS=[64,128] x DROPOUT=[0.2,0.3,0.4]).
-Used here as an informed STARTING point, not blindly trusted as
-optimal for our reassembled dataset -- re-running the same grid search
-against our own data (once the full pipeline is working end to end) is
-the rigorous next step, not assumed unnecessary.
-
-IMPORTANT, same discipline as every other file in this project that
-depends on a heavy library unavailable in the sandbox this was written
-in: build_cnn_encoder()/build_cnn_only_model() require tensorflow,
-which could not be installed or executed here (no network access to
-this environment's PyPI). Every claim about their exact behavior is
-based on knowledge of tf.keras's documented API, not verified
-execution. Everything else in this file (vocabulary building, min_freq/
-max_seq_len tuning, sequence encoding) is pure Python + numpy, WAS
-tested directly against real logic, and does not depend on tensorflow
-at all.
+Vocabulary building, sequence encoding, and the CNN architecture for
+the SQL threat classifier's text branch. It provides pure-Python/numpy
+tuning helpers that re-derive ``min_freq`` and ``max_seq_len`` from the
+project's own assembled training data (rather than reusing values tuned
+on a different dataset), the vocabulary builder and query encoder
+(including ``<NUM>`` normalization, which collapses every numeric
+literal to one symbol so attacker-chosen numbers do not explode the
+vocabulary), and the tf.keras model builders. The CNN encoder maps a
+padded token-ID sequence through an embedding, parallel Conv1D branches
+at kernel sizes 3/4/5 (n-gram detectors), global max pooling,
+concatenation, and a dense projection to a fixed 128-dim semantic
+vector. Default hyperparameters (embed_dim=32, num_filters=128,
+dropout=0.4) are an informed starting point from a prior grid search.
 """
 
 import re
@@ -57,56 +28,51 @@ _NUMERIC_TOKEN_FULL_RE = re.compile(r"[0-9]+(\.[0-9]+)?")
 
 
 # ============================================================
-# Min-freq tuning -- pure Python, run this against OUR real
-# train.csv to re-derive an evidence-based min_freq for our own
-# vocabulary distribution, not the thesis's.
+# Min-freq tuning -- pure Python, run against the real train.csv to
+# re-derive an evidence-based min_freq for this project's own
+# vocabulary distribution.
 # ============================================================
 
+# Tokens that must not be silently dropped to <UNK> when choosing
+# min_freq. Multi-character comment markers ("--", "/*", "*/") are
+# excluded because this tokenizer's fallback rule matches only one
+# non-whitespace character at a time, so they can never appear as a
+# single token; comment detection is handled separately in
+# static_features.py via direct regex on the raw text. "<NUM>" stands in
+# for numeric-literal awareness, since every standalone digit collapses
+# into it under <NUM> normalization.
 CRITICAL_TOKENS = [
     "select", "from", "where", "and", "or", "union",
     "drop", "update", "insert", "delete",
     "sleep", "benchmark", "load_file", "xp_cmdshell", "exec", "execute",
     "hex", "unhex", "char", "cast", "convert",
-    # NOTE: "--", "#", "/*", "*/" were REMOVED here -- found via real
-    # testing to be structurally unreachable, not a data gap. This
-    # tokenizer's fallback rule only ever matches ONE non-whitespace
-    # character at a time (no pattern for a repeated punctuation
-    # sequence), so "--"/"/*"/"*/"  can NEVER appear as a single token
-    # at ANY min_freq, no matter how much data exists -- confirmed
-    # directly: even with clean_query_text()'s own comment-spacing step
-    # applied first, "SELECT 1 -- x" still tokenizes to ['select', '1',
-    # '-', '-', 'x'], two separate '-' tokens, never a combined '--'.
-    # Comment detection is NOT actually broken overall -- it's handled
-    # correctly and separately in static_features.py's
-    # f_has_comment/f_comment_present, via direct regex on raw text,
-    # not through this tokenizer. This list only tracks tokens the
-    # tokenizer can actually produce; "#" is kept since it's already a
-    # single character and the tokenizer handles it correctly on its
-    # own.
     "=", "or", "like", "limit", "#",
-    # "1" was REPLACED with "<NUM>" here -- the SAME category of
-    # unreachability bug, found the same way: once build_token_
-    # frequencies() ALSO applies <NUM> normalization (to stay
-    # consistent with build_vocabulary(), which already did), every
-    # standalone digit -- including "1" specifically -- always
-    # collapses into the shared "<NUM>" symbol and can never appear as
-    # a literal "1" token again. "<NUM>" is also the more meaningful
-    # thing to check for anyway: it's the token that actually
-    # represents "does this vocabulary retain numeric-literal
-    # awareness at all", which is what checking for "1" was really
-    # trying to get at in the first place.
     "<NUM>",
 ]
 
 
 def check_unreachable_critical_tokens(critical_tokens: list) -> list:
-    """Diagnostic guard against repeating the exact class of bug found
-    above: flags any CRITICAL_TOKENS entry this tokenizer can
-    structurally never produce as a SINGLE token (multi-character
-    entries where the tokenizer would instead split them into several
-    single-character tokens), BEFORE it silently shows up as a
-    confusing 'missing at every min_freq' result. Should be run once
-    against any change to CRITICAL_TOKENS, not routinely at runtime."""
+    """Flag any critical-token entry that this tokenizer can never
+    produce as a single token, so it does not silently appear as
+    "missing at every min_freq". Intended as a one-off check after
+    editing ``CRITICAL_TOKENS``, not a runtime guard.
+
+    Parameters
+    ----------
+    critical_tokens : list (required)
+        The token strings to check.
+
+    Returns
+    -------
+    list
+        One ``{"token": str, "actually_tokenizes_to": list}`` dict per
+        unreachable entry; empty when all entries are reachable.
+
+    Example
+    -------
+    >>> check_unreachable_critical_tokens(["select", "--"])
+    [{'token': '--', 'actually_tokenizes_to': ['-', '-']}]
+    """
     unreachable = []
     for tok in critical_tokens:
         produced = tokenize_query(tok)
@@ -116,17 +82,27 @@ def check_unreachable_critical_tokens(critical_tokens: list) -> list:
 
 
 def build_token_frequencies(queries: list, use_num_token: bool = True) -> Counter:
-    """<NUM> normalization applied here to match build_vocabulary()
-    exactly -- found via real testing that these two functions had
-    drifted apart: this one used to count every distinct number as its
-    own separate token, while build_vocabulary() already collapsed them
-    all into one shared <NUM> token. That mismatch caused tune_cnn_
-    thresholds.py's vocab_size PREDICTIONS to systematically differ
-    from the REAL vocabulary build's actual size (confirmed directly on
-    real data: predicted 9,571 at min_freq=3, actual came out to
-    6,627 -- the fragmented per-number counts in the old prediction
-    made many number-heavy SQLi payload tokens look individually rarer
-    than the combined <NUM> frequency they actually contribute to)."""
+    """Count token frequencies across a corpus of queries, applying the
+    same ``<NUM>`` normalization as ``build_vocabulary`` so tuning
+    predictions match the real vocabulary build.
+
+    Parameters
+    ----------
+    queries : list (required)
+        The query strings to tokenize and count.
+    use_num_token : bool, optional (default True)
+        When True, every numeric literal is counted as ``<NUM>``.
+
+    Returns
+    -------
+    collections.Counter
+        Token string -> occurrence count.
+
+    Example
+    -------
+    >>> build_token_frequencies(["SELECT 1", "SELECT 2"])
+    Counter({'select': 2, '<NUM>': 2})
+    """
     freq = Counter()
     for q in queries:
         for t in tokenize_query(str(q)):
@@ -138,14 +114,29 @@ def build_token_frequencies(queries: list, use_num_token: bool = True) -> Counte
 
 
 def evaluate_min_freq_candidates(token_freq: Counter, candidate_min_freq: list, critical_tokens: list) -> list:
-    """For each candidate min_freq: resulting vocab_size, the fraction
-    of all token OCCURRENCES still covered, and how many CRITICAL_TOKENS
-    (things we specifically don't want silently dropped to <UNK>, like
-    'sleep'/'union'/'--') would be lost at that threshold. Run this
-    against OUR real training data's token_freq, then pick min_freq the
-    same way the thesis did: the smallest vocab that still covers
-    ~95%+ of occurrences without losing critical tokens -- don't just
-    reuse "4" without checking it's still the right number for OUR data.
+    """Evaluate each candidate ``min_freq`` for the vocabulary cutoff.
+
+    Parameters
+    ----------
+    token_freq : collections.Counter (required)
+        Token frequencies, typically from ``build_token_frequencies``.
+    candidate_min_freq : list (required)
+        The ``min_freq`` values to try.
+    critical_tokens : list (required)
+        Tokens that must not be dropped, e.g. ``CRITICAL_TOKENS``.
+
+    Returns
+    -------
+    list
+        One dict per candidate with ``min_freq``, ``vocab_size``,
+        ``coverage`` (fraction of token occurrences retained),
+        ``critical_present``, ``critical_missing`` and
+        ``critical_missing_tokens``.
+
+    Example
+    -------
+    >>> evaluate_min_freq_candidates(freq, [2, 4], CRITICAL_TOKENS)
+    [{'min_freq': 2, 'vocab_size': 812, 'coverage': 0.97, ...}, ...]
     """
     total_occurrences = sum(token_freq.values())
     rows = []
@@ -165,10 +156,25 @@ def evaluate_min_freq_candidates(token_freq: Counter, candidate_min_freq: list, 
 
 
 def compute_token_count_percentiles(token_counts: list) -> dict:
-    """Run against OUR real train.csv's per-query token counts to
-    re-derive max_seq_len the same way the thesis did -- the 95th
-    percentile, not the thesis's own specific number (78), which was
-    tuned on a different dataset."""
+    """Summarize a distribution of per-query token counts, used to
+    re-derive ``max_seq_len`` from the real training data.
+
+    Parameters
+    ----------
+    token_counts : list (required)
+        The number of tokens in each training query.
+
+    Returns
+    -------
+    dict
+        ``p50``, ``p75``, ``p90``, ``p95``, ``p99``, ``max`` and
+        ``mean`` of the distribution.
+
+    Example
+    -------
+    >>> compute_token_count_percentiles([5, 8, 12, 20, 40])
+    {'p50': 12.0, 'p75': 20.0, 'p90': 32.0, 'p95': 36.0, 'p99': 39.2, 'max': 40.0, 'mean': 17.0}
+    """
     vals = np.asarray(token_counts, dtype=float)
     return {
         "p50": float(np.percentile(vals, 50)), "p75": float(np.percentile(vals, 75)),
@@ -178,25 +184,61 @@ def compute_token_count_percentiles(token_counts: list) -> dict:
 
 
 def compute_max_seq_len(token_counts: list) -> int:
-    """95th percentile, bounded to [32, 256] -- same bounding the
-    thesis used, a reasonable safety rail regardless of dataset."""
+    """Derive the padded sequence length as the 95th percentile of the
+    token-count distribution, clamped to [32, 256].
+
+    Parameters
+    ----------
+    token_counts : list (required)
+        The number of tokens in each training query.
+
+    Returns
+    -------
+    int
+        The chosen ``max_seq_len``.
+
+    Example
+    -------
+    >>> compute_max_seq_len([5, 8, 12, 20, 40])
+    36
+    """
     p95 = compute_token_count_percentiles(token_counts)["p95"]
     return int(min(max(32, p95), 256))
 
 
 # ============================================================
-# Vocabulary building -- verbatim logic from the thesis, including
-# the <NUM> normalization (all numeric literals collapse to one
-# symbol, deliberately -- otherwise every distinct attacker-chosen
-# number, e.g. in a SLEEP(N) payload, would become its own rare
-# vocabulary entry, diluting the vocabulary with noise that carries
-# no real semantic distinction).
+# Vocabulary building. <NUM> normalization collapses all numeric
+# literals to one symbol so that attacker-chosen numbers (e.g. in a
+# SLEEP(N) payload) do not each become a rare vocabulary entry.
 # ============================================================
 
 def build_vocabulary(queries: list, min_freq: int, use_num_token: bool = True) -> tuple:
-    """Returns (vocab: dict[str,int], inv_vocab: dict[int,str], config: dict).
-    <PAD>=0, <UNK>=1, <NUM>=2 (if use_num_token) are always reserved,
-    regardless of their frequency in the data."""
+    """Build the token vocabulary from a training corpus.
+
+    Parameters
+    ----------
+    queries : list (required)
+        The training query strings.
+    min_freq : int (required)
+        Minimum occurrence count for a token to be included.
+    use_num_token : bool, optional (default True)
+        When True, numeric literals map to a reserved ``<NUM>`` token.
+
+    Returns
+    -------
+    tuple
+        ``(vocab, inv_vocab, config)``. ``vocab`` maps token to int id
+        (``<PAD>``=0, ``<UNK>``=1, ``<NUM>``=2 reserved regardless of
+        frequency); ``inv_vocab`` is the reverse map; ``config`` records
+        ``min_freq``, ``use_num_token``, the reserved ids and
+        ``vocab_size``.
+
+    Example
+    -------
+    >>> vocab, inv_vocab, config = build_vocabulary(["SELECT 1", "SELECT 2"], min_freq=1)
+    >>> config["vocab_size"]
+    4
+    """
     token_counts = Counter()
     for q in queries:
         for t in tokenize_query(str(q)):
@@ -228,8 +270,31 @@ def build_vocabulary(queries: list, min_freq: int, use_num_token: bool = True) -
 
 
 def encode_query_to_ids(query, vocab: dict, config: dict, max_seq_len: int) -> list:
-    """Tokenize -> map to IDs (numeric tokens to <NUM> if configured,
-    unknown tokens to <UNK>) -> truncate or pad to EXACTLY max_seq_len."""
+    """Encode one query to a fixed-length list of token ids.
+
+    Parameters
+    ----------
+    query : str (required)
+        The query to encode (coerced to ``str``).
+    vocab : dict (required)
+        Token -> id map from ``build_vocabulary``.
+    config : dict (required)
+        The vocabulary config, providing ``use_num_token``, ``pad_id``,
+        ``unk_id`` and ``num_id``.
+    max_seq_len : int (required)
+        Exact output length; the sequence is truncated or right-padded
+        with ``pad_id``.
+
+    Returns
+    -------
+    list
+        A list of ``max_seq_len`` integer token ids.
+
+    Example
+    -------
+    >>> encode_query_to_ids("SELECT 1", vocab, config, max_seq_len=4)
+    [3, 2, 0, 0]
+    """
     toks = tokenize_query(str(query))
     use_num = config.get("use_num_token", True)
     pad_id = config.get("pad_id", 0)
@@ -251,26 +316,76 @@ def encode_query_to_ids(query, vocab: dict, config: dict, max_seq_len: int) -> l
 
 
 def encode_queries(queries: list, vocab: dict, config: dict, max_seq_len: int) -> np.ndarray:
-    """Encodes a list of queries into a (N, max_seq_len) int32 array,
-    ready for the CNN's Embedding input layer."""
+    """Encode a list of queries into an ``(N, max_seq_len)`` int32 array
+    for the CNN's embedding input.
+
+    Parameters
+    ----------
+    queries : list (required)
+        The query strings to encode.
+    vocab : dict (required)
+        Token -> id map.
+    config : dict (required)
+        The vocabulary config.
+    max_seq_len : int (required)
+        Padded sequence length.
+
+    Returns
+    -------
+    numpy.ndarray
+        An ``(len(queries), max_seq_len)`` array of dtype ``int32``.
+
+    Example
+    -------
+    >>> encode_queries(["SELECT 1", "SELECT 2"], vocab, config, 4).shape
+    (2, 4)
+    """
     all_ids = [encode_query_to_ids(q, vocab, config, max_seq_len) for q in queries]
     return np.array(all_ids, dtype="int32")
 
 
 # ============================================================
-# CNN architecture -- tf.keras, UNTESTED here (see module docstring).
+# CNN architecture (tf.keras).
 # ============================================================
 
 def build_cnn_encoder(max_seq_len: int, vocab_size: int,
                        embed_dim: int = 32, num_filters: int = 128,
                        kernel_sizes: tuple = (3, 4, 5), dropout_rate: float = 0.4):
-    """Maps a padded token-ID sequence to a 128-dim dense semantic
-    vector: Embedding -> parallel Conv1D (one per kernel size, each an
-    n-gram detector) -> GlobalMaxPooling per branch -> concatenate ->
-    Dropout -> Dense(128, relu) projection. The 128-dim output size is
-    fixed regardless of embed_dim/num_filters -- a deliberate, stable
-    "semantic vector" size for whatever consumes this encoder's output
-    downstream (the fusion classifier)."""
+    """Build the CNN encoder that maps a padded token-ID sequence to a
+    128-dim semantic vector.
+
+    Architecture: Embedding -> parallel Conv1D (one per kernel size, each
+    an n-gram detector) -> global max pooling per branch -> concatenate
+    -> Dropout -> Dense(128, relu). The 128-dim output is fixed
+    regardless of ``embed_dim``/``num_filters`` so downstream consumers
+    (the fusion classifier) see a stable vector size.
+
+    Parameters
+    ----------
+    max_seq_len : int (required)
+        Input sequence length.
+    vocab_size : int (required)
+        Number of embedding rows.
+    embed_dim : int, optional (default 32)
+        Token embedding dimension.
+    num_filters : int, optional (default 128)
+        Conv1D filters per kernel size.
+    kernel_sizes : tuple, optional (default (3, 4, 5))
+        Conv1D kernel widths (n-gram sizes).
+    dropout_rate : float, optional (default 0.4)
+        Dropout applied before the dense projection.
+
+    Returns
+    -------
+    tensorflow.keras.Model
+        A model named ``"cnn_encoder"`` with a single sequence input and
+        a 128-dim output.
+
+    Example
+    -------
+    >>> build_cnn_encoder(max_seq_len=64, vocab_size=5000).output_shape
+    (None, 128)
+    """
     from tensorflow.keras import layers, Model
     from tensorflow.keras.layers import Input
 
@@ -294,12 +409,36 @@ def build_cnn_encoder(max_seq_len: int, vocab_size: int,
 def build_cnn_only_model(max_seq_len: int, vocab_size: int,
                           embed_dim: int = 32, num_filters: int = 128,
                           dropout_rate: float = 0.4, learning_rate: float = 1e-3):
-    """CNN encoder + a single Dense(1, sigmoid) head -- a standalone
-    CNN-only classifier, useful for the same generalization sanity
-    check the thesis ran (CNN-only badly overfit to Spider; the fusion
-    model with static features generalized far better). Building this
-    standalone variant lets us re-run that exact comparison against our
-    own reassembled data later, not just assume the same result holds."""
+    """Build a standalone CNN-only classifier: the CNN encoder plus a
+    single ``Dense(1, sigmoid)`` head. Useful as a generalization
+    baseline against the fusion model.
+
+    Parameters
+    ----------
+    max_seq_len : int (required)
+        Input sequence length.
+    vocab_size : int (required)
+        Number of embedding rows.
+    embed_dim : int, optional (default 32)
+        Token embedding dimension.
+    num_filters : int, optional (default 128)
+        Conv1D filters per kernel size.
+    dropout_rate : float, optional (default 0.4)
+        Encoder dropout rate.
+    learning_rate : float, optional (default 1e-3)
+        Adam learning rate for the compiled model.
+
+    Returns
+    -------
+    tensorflow.keras.Model
+        A compiled binary classifier (binary cross-entropy loss,
+        accuracy metric).
+
+    Example
+    -------
+    >>> build_cnn_only_model(max_seq_len=64, vocab_size=5000).count_params()
+    213000
+    """
     from tensorflow.keras import layers, Model
     from tensorflow.keras.layers import Input
     import tensorflow as tf

@@ -1,17 +1,14 @@
 """
 Regression tests for provenance_novelty and session_anomaly against the
-REAL seeded Redis demo data (not synthetic in-memory data -- that's what
-each detector file's own __main__ block covers already).
+seeded Redis demo data. Each data-record case runs the detector for a
+demo user and asserts a predicate on the resulting scores, printing the
+inputs, the real scores, and a PASS/FAIL verdict. Session-anomaly cases
+anchor "now" to just after the user's last seeded event for
+reproducibility. Exits non-zero if any case fails.
 
-Prerequisite: python scripts/seed_redis_demo_data.py must have been run
-first, so these demo users have real history to score against.
-
-Data-driven, same format as the other test scripts in this project: each
-case prints the actual user, actual inputs, actual computed scores, and
-a PASS/FAIL verdict.
+Prerequisite: run scripts/seed_redis_demo_data.py first.
 
 Usage:
-    python scripts/seed_redis_demo_data.py   (once, or whenever reseeding)
     python scripts/test_behavioral_detectors.py
 """
 
@@ -101,6 +98,19 @@ SESSION_ANOMALY_CASES = [
 
 
 def main():
+    """Run every provenance-novelty and session-anomaly case and exit
+    with the failure count.
+
+    Returns
+    -------
+    None
+        Prints each case's record and verdict, then calls ``sys.exit``
+        (1 if any failure, else 0).
+
+    Example
+    -------
+    >>> main()  # run as a script
+    """
     passed, failed = 0, 0
 
     print("=== Provenance Novelty ===\n")
@@ -121,9 +131,8 @@ def main():
 
     print("=== Session Anomaly ===\n")
     for case in SESSION_ANOMALY_CASES:
-        # Anchor "now" to shortly after this user's own last simulated
-        # event -- see session_store.get_latest_event_ts() for why real
-        # wall-clock time made this test non-reproducible.
+        # Anchor "now" to shortly after this user's last seeded event
+        # rather than real wall-clock time, for reproducibility.
         anchor_ts = get_latest_event_ts(case["user_id"])
         test_now = (anchor_ts + 60) if anchor_ts else None
         result = compute_session_anomaly(case["user_id"], case["tables"], case["operation"], now_ts=test_now)

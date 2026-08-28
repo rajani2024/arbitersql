@@ -1,13 +1,16 @@
 """
-Top-level Context Policy Engine -- the thesis's prefilter_evaluate_full()
-equivalent. Combines:
+Top-level Context Policy Engine. It runs the individual guardrail
+detectors in sequence and combines them into one verdict
+(ALLOW / FLAG / BLOCK) with human-readable reasons:
   1. Hard RBAC role-policy checks (deterministic, from policy_catalog.py)
-  2. Plausibility (deterministic: block/flag/allow)
+  2. Plausibility (deterministic: block / flag / allow)
   3. Schema integrity (continuous deviation_score)
   4. Provenance novelty (continuous novelty_score, needs user_id)
   5. Session anomaly (continuous anomaly_score, needs user_id)
 
-into one final verdict: ALLOW / FLAG / BLOCK, with human-readable reasons.
+The hard checks (role policy, then plausibility) short-circuit to a
+BLOCK verdict; the continuous detectors each contribute a FLAG reason
+when their score crosses the module's flag threshold.
 """
 
 import sys
@@ -27,7 +30,30 @@ SESSION_ANOMALY_FLAG_THRESHOLD = 0.7
 
 
 def _check_role_policy(role: str, parsed: dict) -> dict:
-    """Hard, deterministic RBAC checks. Returns {"action": "block"|"allow", "reasons": [...]}."""
+    """Apply the hard, deterministic RBAC checks for a role: allowed
+    operations, multi-statement policy, per-table allowed/denied tags,
+    and per-tag restricted columns.
+
+    Parameters
+    ----------
+    role : str (required)
+        The requester's role. An unknown role fails safe to a block.
+    parsed : dict (required)
+        A ``parse_query`` result. Malformed or missing input fails safe
+        to a block.
+
+    Returns
+    -------
+    dict
+        ``{"action": "block"|"allow", "reasons": list[str]}``; ``action``
+        is ``"block"`` whenever any reason was recorded.
+
+    Example
+    -------
+    >>> _check_role_policy("support_agent",
+    ...                    parse_query("SELECT annual_inc FROM customers"))
+    {'action': 'block', 'reasons': ["Column(s) ['annual_inc'] are restricted for role 'support_agent' under tag 'financial'."]}
+    """
     try:
         policy = get_role_policy(role)
     except (ValueError, KeyError):
@@ -74,14 +100,10 @@ def _check_role_policy(role: str, parsed: dict) -> dict:
                     f"allowed for role '{role}' ({policy['allowed_tags']})."
                 )
 
-    # Restricted-column check moved OUT of the per-table loop -- checked
-    # ONCE against the deduplicated set of tags touched across ALL
-    # tables, not once per table. Real bug, found via real testing: the
-    # previous version nested this inside the per-table loop, producing
-    # the SAME violation message once for EVERY table sharing a tag --
-    # e.g. loan_payments, loans, and customers all carrying 'financial'
-    # produced the identical "annual_inc restricted" message 3 times
-    # for what is really one violation.
+    # Restricted-column check runs once over the deduplicated set of tags
+    # touched across all tables, not once per table, so a column
+    # restricted under a tag shared by several tables produces a single
+    # violation reason rather than one per table.
     for tag in all_touched_tags:
         restricted_cols = policy["restricted_columns_by_tag"].get(tag, [])
         hit_cols = set(columns) & set(restricted_cols)
@@ -95,7 +117,37 @@ def _check_role_policy(role: str, parsed: dict) -> dict:
 
 
 def evaluate_query(sql: str, role: str, user_id: str, now_ts: int = None) -> dict:
-    """The full Context Policy Engine verdict for one query."""
+    """Produce the full Context Policy Engine verdict for one query by
+    running the detectors in order and combining their results.
+
+    Parameters
+    ----------
+    sql : str (required)
+        The candidate SQL statement.
+    role : str (required)
+        The requester's role.
+    user_id : str (required)
+        The requester's identifier, used by the provenance-novelty and
+        session-anomaly detectors.
+    now_ts : int, optional (default None)
+        Unix timestamp treated as "now" for session-anomaly rate
+        analysis; real time is used when omitted.
+
+    Returns
+    -------
+    dict
+        ``{"sql", "role", "user_id", "action": "allow"|"flag"|"block",
+        "reasons": list[str], "scores": dict, "detector_results":
+        dict}``. A hard failure in the role-policy or plausibility check
+        returns early with ``action`` ``"block"`` and the later scores
+        left ``None``.
+
+    Example
+    -------
+    >>> evaluate_query("SELECT loan_id FROM loans WHERE grade = 'A'",
+    ...                "teller", "teller_demo_1")
+    {'sql': '...', 'role': 'teller', 'user_id': 'teller_demo_1', 'action': 'allow', 'reasons': [], ...}
+    """
     parsed = parse_query(sql)
     tables = parsed.get("tables") or []
     operation = parsed.get("operation") or "SELECT"
@@ -180,9 +232,9 @@ if __name__ == "__main__":
          "SELECT customer_id, annual_inc FROM customers WHERE customer_id = 1;",
          "annual_inc is a restricted column for support_agent -- expect BLOCK (role_policy)"),
 
-        # --- THE REAL REGRESSION TEST: annual_inc touched via a query spanning
-        # 3 tables that ALL carry the 'financial' tag -- must produce exactly
-        # ONE restricted-column reason, not 3 duplicate ones ---
+        # annual_inc touched via a query spanning 3 tables that all carry
+        # the 'financial' tag: must produce exactly one restricted-column
+        # reason, not one per table.
         ("support_agent_demo_1", "support_agent",
          "SELECT lp.payment_id, l.loan_id, c.annual_inc FROM loan_payments lp "
          "JOIN loans l ON lp.loan_id = l.loan_id JOIN customers c ON l.customer_id = c.customer_id;",

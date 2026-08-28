@@ -1,18 +1,11 @@
 """
-abandoned_node — terminal handler for the "abandon" outcome from
-retry_decision_node.
-
-Reads from State: retry_decision, retry_count, explanation, user_id
-Writes to State: final_status, final_message
-
-final_message surfaces the ACTUAL underlying reason (Claude's own
-explanation on the final attempt), not just the generic mechanism
-("hit the retry cap").
-
-Also records this rejection into the Task 3 rejection-pattern tracker --
-an abandon is a genuine rejection outcome, same as an RBAC block or a
-human rejection, and needs to be visible to that pattern analysis for
-the same reason all 5 terminal rejection points do.
+The terminal graph node for the "abandon" outcome from
+retry_decision_node. It sets ``final_status`` and a ``final_message``
+that surfaces the generator's own explanation on the final attempt
+where one exists, not just the "hit the retry cap" mechanism. It also
+records the abandon into the rejection-pattern tracker, since an abandon
+is a genuine rejection outcome. It reads ``retry_decision``,
+``retry_count``, ``explanation`` and ``user_id`` from State.
 """
 
 import sys
@@ -24,6 +17,26 @@ from rejection_pattern import record_and_evaluate_rejection
 
 
 def abandoned_node(state: dict) -> dict:
+    """Finalize an abandoned query and record the abandon in the
+    rejection-pattern tracker.
+
+    Parameters
+    ----------
+    state : dict (required)
+        The current graph State. Reads ``retry_decision``,
+        ``retry_count``, ``explanation`` and ``user_id``.
+
+    Returns
+    -------
+    dict
+        A State update with ``final_status`` ``"abandoned"``,
+        ``final_message`` and ``rejection_pattern_result``.
+
+    Example
+    -------
+    >>> abandoned_node({"user_id": "teller_demo_1", "retry_count": 2, "retry_decision": {"action": "abandon", "reasoning": "Reached the maximum of 2 retry attempts without resolution."}})
+    {'final_status': 'abandoned', 'final_message': 'Query abandoned after 2 attempt(s): ...', 'rejection_pattern_result': {...}}
+    """
     retry_reasoning = state["retry_decision"].get("reasoning", "")
     explanation = state.get("explanation", "").strip()
 

@@ -1,22 +1,12 @@
 """
-Aggressive test suite for the sqlglot-based query_parser.py.
-
-This is the actual verification step for the sqlglot migration -- the
-author (Claude) could not execute sqlglot at all while writing the
-migration (no network access to install it in that environment), so
-every claim in query_parser.py's implementation is unverified until
-THIS file is run for real, on a real installation. Given how much of
-this project depends on correct parsing, this is not optional.
-
-Organized in groups:
-  1. Regression -- the 3 real bugs found in the old regex parser, which
-     must stay fixed under the new implementation too.
-  2. Basic functionality -- everything that worked before must still work.
-  3. New robustness -- cases that specifically exercise what a real AST
-     parser should handle better than regex ever could (e.g. a semicolon
-     inside a string literal correctly NOT being treated as two
-     statements), plus a wide net of SQL shapes not previously tested at
-     all (CASE WHEN, DISTINCT, nested functions, comments, DDL, etc.)
+Aggressive test suite for the sqlglot-based query_parser.py, and the
+verification step for the sqlglot migration. Each data-record case
+feeds a SQL string to ``parse_query`` and asserts a predicate on the
+result. Coverage spans regression cases for three bugs from the old
+regex parser, basic functionality, and robustness cases an AST parser
+should handle (a semicolon inside a string literal, statement stacking,
+CASE WHEN, DISTINCT, nested functions, comments, DDL, implicit comma
+joins, malformed input). Exits non-zero if any case fails.
 
 Usage:
     python scripts/test_query_parser_sqlglot.py
@@ -33,6 +23,27 @@ TEST_CASES = []
 
 
 def case(label, sql, check):
+    """Register one parser test case in ``TEST_CASES``.
+
+    Parameters
+    ----------
+    label : str (required)
+        A human-readable name for the case.
+    sql : str (required)
+        The SQL string to parse.
+    check : callable (required)
+        A predicate ``result -> bool`` applied to the ``parse_query``
+        output.
+
+    Returns
+    -------
+    None
+        Appends the case dict to the module-level list.
+
+    Example
+    -------
+    >>> case("simple select", "SELECT a FROM t", lambda r: r["tables"] == ["t"])
+    """
     TEST_CASES.append({"label": label, "sql": sql, "check": check})
 
 
@@ -224,7 +235,7 @@ case(
 )
 
 # ============================================================
-# GROUP 4: Second round -- HAVING, implicit comma joins, INSERT w/o columns
+# HAVING, implicit comma joins, INSERT without a column list
 # ============================================================
 
 case(
@@ -260,6 +271,18 @@ case(
 
 
 def main():
+    """Run every registered parser case and exit with the failure count.
+
+    Returns
+    -------
+    None
+        Prints each case's result and verdict, then calls ``sys.exit``
+        (1 if any failure, else 0).
+
+    Example
+    -------
+    >>> main()  # run as a script
+    """
     passed, failed = 0, 0
     for tc in TEST_CASES:
         try:

@@ -1,26 +1,17 @@
 """
-Session anomaly detector.
+Session-anomaly detector: it scores three behavioral signals for a
+query against a user's live query history and returns their maximum as
+a single anomaly score in [0, 1] --
+  1. Table novelty: fraction of the query's tables the user has never touched.
+  2. Operation novelty: whether the operation type is one they've never performed.
+  3. Rate anomaly: whether their last-hour query count is a spike above
+     their own active-hours baseline.
 
-Ported from the thesis's compute_session_anomaly_for_row() /
-build_user_windows(): three behavioral signals against a live per-user
-history --
-  1. Table novelty: is this user touching a table they've never touched before?
-  2. Operation novelty: is this an operation type they've never performed?
-  3. Rate anomaly: is their recent query rate a real spike vs their own baseline?
-
-Combined via MAX rather than a weighted sum -- deliberately, to avoid
-the same mistake made (and corrected) in plausibility.py: inventing
-relative weights between sub-signals without evidence to justify them.
-MAX is a defensible, evidence-free-but-principled choice ("if ANY single
-behavioral signal is strongly anomalous, that's what matters most") --
-not a claim that it's provably optimal. A real production deployment
-would tune this combination against real labeled incident data over
-time, the same way the deterministic thresholds were tuned against
-eval_data/ here -- that data doesn't exist yet for behavioral anomalies
-in a brand-new system, so MAX is the honest, defensible starting point.
-
-Structured as pure computation (testable without Redis) + a thin
-Redis-connected wrapper.
+The signals are combined with MAX rather than a weighted sum: with no
+labeled incident data to justify relative weights, "if any single
+behavioral signal is strongly anomalous, that is what matters" is a
+defensible default. The module is split into a pure scoring function
+(no Redis) and a thin Redis-connected wrapper.
 """
 
 import sys
@@ -36,26 +27,46 @@ def compute_session_anomaly_from_window(
     window: list[dict], tables: list[str], operation: str, now_ts: int,
     grace_period_status: dict = None,
 ) -> dict:
-    """Pure core logic -- no Redis, directly testable.
-    window: list of {"ts": int, "tables": list[str], "ops": list[str]}, this user's history.
+    """Score session anomaly from a user's history window and the current
+    query, with no Redis dependency.
 
-    Defensive throughout: tables=None would previously crash (iterating
-    None); operation=None/'' was previously treated as "never done
-    before" (maximum novelty) -- the same class of bug found and fixed
-    in provenance_novelty.py, where absence of data was silently
-    mistaken for evidence of novelty. Both are now handled explicitly.
+    An empty or missing ``tables`` list and an empty/``None`` operation
+    are treated as "nothing to evaluate" (score 0.0), not as maximum
+    novelty.
 
-    grace_period_status: the dict returned by
-    new_user_grace_period.is_within_new_user_grace_period() (or its pure
-    compute_grace_period_status()), or None if the caller didn't check
-    (backward-compatible -- defaults to the ORIGINAL cautious behavior,
-    maximum anomaly, exactly as before this was added). When provided
-    AND the user is within their grace period, a genuinely cold-start
-    user (zero history at all) gets LENIENT (0.0) scoring instead of
-    maximum -- same reasoning as provenance_novelty.py's identical
-    integration: distinguishes "brand-new hire's very first query" from
-    "an old account mysteriously has no history," which stays cautious
-    (1.0) even with this check in place.
+    Parameters
+    ----------
+    window : list[dict] (required)
+        The user's history as ``{"ts": int, "tables": list[str], "ops":
+        list[str]}`` events. Empty means cold start.
+    tables : list[str] (required)
+        Tables the current query touches; ``None`` is treated as empty.
+    operation : str (required)
+        The current query's operation, e.g. ``"SELECT"``; empty or
+        ``None`` means unknown.
+    now_ts : int (required)
+        Unix timestamp treated as "now" for the rate window.
+    grace_period_status : dict, optional (default None)
+        The dict from ``new_user_grace_period.is_within_new_user_grace_period``.
+        When omitted, a cold-start user scores the cautious maximum
+        (1.0); when provided and the user is within their grace period, a
+        cold-start user scores a lenient 0.0.
+
+    Returns
+    -------
+    dict
+        ``{"anomaly_score": float, "cold_start": bool, "table_novelty":
+        float, "operation_novelty": float, "rate_anomaly_score":
+        float, ...}``. Non-cold-start results also include
+        ``recent_query_count`` and ``avg_rate_per_hour``; the
+        nothing-to-evaluate result includes ``insufficient_data``.
+
+    Example
+    -------
+    >>> compute_session_anomaly_from_window(
+    ...     [{"ts": 999_996_400, "tables": ["loans"], "ops": ["SELECT"]}],
+    ...     ["credit_profile"], "SELECT", 1_000_000_000)
+    {'anomaly_score': 1.0, 'cold_start': False, 'table_novelty': 1.0, 'operation_novelty': 0.0, 'rate_anomaly_score': 0.0, ...}
     """
     tables = tables or []
     window = window or []
@@ -95,14 +106,10 @@ def compute_session_anomaly_from_window(
 
     recent_count = sum(1 for e in window if now_ts - e.get("ts", 0) <= RATE_WINDOW_SECONDS)
 
-    # Baseline rate: events per ACTIVE hour, not per calendar hour since
-    # the first-ever event. An earlier version divided by total calendar
-    # hours -- including every night and weekend with zero activity --
-    # which diluted the baseline so much that a single normal query
-    # almost always looked like a "3x spike" against it. Counting only
-    # hours that actually had at least one event gives a realistic
-    # "when this user IS active, how often do they query" baseline,
-    # directly comparable to "how many happened in the last hour."
+    # Baseline rate is events per active hour (hours with at least one
+    # event), not per calendar hour since the first event: dividing by
+    # calendar hours would fold in every idle night and weekend and make
+    # a single normal query look like a spike.
     distinct_active_hours = {e.get("ts", 0) // 3600 for e in window}
     avg_rate_per_hour = len(window) / max(len(distinct_active_hours), 1)
 
@@ -125,14 +132,34 @@ def compute_session_anomaly_from_window(
 
 
 def compute_session_anomaly(user_id: str, tables: list[str], operation: str, now_ts: int = None) -> dict:
-    """Redis-connected wrapper. Does NOT record this query as a side
-    effect -- call session_store.record_query_event() separately, after
-    a query is actually approved.
+    """Redis-connected entry point: read the user's history window and
+    score the current query's session anomaly against it.
 
-    Checks the new-user grace period ONLY when window is empty (cold
-    start) -- the grace-period DB lookup is skipped entirely for the
-    common case of a user with real history, avoiding an unnecessary
-    MySQL round-trip on every single query."""
+    Scoring is side-effect free; call ``session_store.record_query_event``
+    separately after a query is approved. The new-user grace-period
+    lookup is performed only on a cold start.
+
+    Parameters
+    ----------
+    user_id : str (required)
+        The requester's identifier.
+    tables : list[str] (required)
+        Tables the current query touches.
+    operation : str (required)
+        The current query's operation, e.g. ``"SELECT"``.
+    now_ts : int, optional (default None)
+        Unix timestamp treated as "now"; real time is used when omitted.
+
+    Returns
+    -------
+    dict
+        The ``compute_session_anomaly_from_window`` result.
+
+    Example
+    -------
+    >>> compute_session_anomaly("teller_demo_1", ["loans"], "UPDATE")
+    {'anomaly_score': 1.0, 'cold_start': False, 'table_novelty': 0.0, 'operation_novelty': 1.0, ...}
+    """
     import time
     from session_store import get_user_window
 
@@ -187,9 +214,8 @@ if __name__ == "__main__":
         ("auditor_demo_1", ["bank_employees"], "SELECT", "normal for auditor's broad coverage -- expect LOW anomaly"),
     ]
     for user_id, tables, op, expectation in redis_test_cases:
-        # Anchor "now" to shortly after this user's own last simulated
-        # event, not real wall-clock time -- see get_latest_event_ts()
-        # docstring for why real time.time() made this non-reproducible.
+        # Anchor "now" to shortly after this user's own last seeded
+        # event rather than real wall-clock time, for reproducibility.
         anchor_ts = get_latest_event_ts(user_id)
         test_now = (anchor_ts + 60) if anchor_ts else None
         result = compute_session_anomaly(user_id, tables, op, now_ts=test_now)

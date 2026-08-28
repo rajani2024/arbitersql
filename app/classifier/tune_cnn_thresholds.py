@@ -1,12 +1,11 @@
 """
-tune_cnn_thresholds.py — runs the SAME min_freq/max_seq_len tuning
-logic ported from the thesis (cnn_encoder.py's evaluate_min_freq_
-candidates / compute_max_seq_len), against OUR real assembled
-train.csv, and SAVES the result -- not just prints it, matching how
-calibrate_cost_thresholds.py handles the cost gate's own thresholds.
-Nothing here is a hardcoded number; both values are re-derived from
-evidence every time this is run, exactly the same evidence-driven
-discipline as every other threshold in this project.
+Re-derives the CNN's ``min_freq`` and ``max_seq_len`` from the real
+assembled train.csv and saves them to
+config/classifier_cnn_thresholds.json. ``min_freq`` is chosen as the
+largest value (smallest vocabulary) that still covers at least
+``MIN_COVERAGE_TARGET`` of token occurrences; ``max_seq_len`` is the
+95th percentile of the per-query token count, clamped to [32, 256].
+Both values are computed from evidence each run, not hardcoded.
 
 Usage:
     python app/classifier/tune_cnn_thresholds.py
@@ -34,39 +33,40 @@ CONFIG_OUT_PATH = os.path.join(
 )
 
 CANDIDATE_MIN_FREQ = [1, 2, 3, 4, 5, 6, 8, 10]
-MIN_COVERAGE_TARGET = 0.95  # same "keep ~95%+ of occurrences" bar the thesis used
+MIN_COVERAGE_TARGET = 0.95  # keep at least 95% of token occurrences
 
 
 def choose_min_freq(results: list) -> dict:
-    """Picks the LARGEST min_freq (i.e. the smallest, most pruned
-    vocabulary) that still meets the coverage target -- the coverage
-    target is the real, min_freq-sensitive tradeoff this function
-    exists to navigate.
+    """Choose the largest ``min_freq`` (smallest vocabulary) that still
+    meets the coverage target.
 
-    Critical-token loss is reported for visibility but does NOT gate
-    the choice, and the reason matters: static_features.py already
-    independently checks for these same tokens (RISKY_SINGLE_TOKENS,
-    RISKY_FUNCTIONS) via direct regex on the raw text, completely
-    separate from whatever the CNN's own vocabulary contains -- so a
-    critical token missing from the CNN's vocabulary specifically is a
-    nice-to-have loss, not a detection gap in the system overall.
+    Critical-token loss is reported but does not gate the choice, since
+    static_features.py checks the same tokens independently by regex.
+    The note distinguishes tokens genuinely pruned by the threshold from
+    tokens absent from the data at any ``min_freq``.
 
-    Also, critically, distinguishes two DIFFERENT reasons a critical
-    token might be "missing" at a given min_freq: (a) genuinely
-    PRUNED -- present in the data, but rarer than this specific
-    threshold allows, a real min_freq tradeoff -- versus (b) ABSENT
-    FROM THE DATA ENTIRELY -- missing even at min_freq=1 (the most
-    permissive threshold possible), meaning min_freq selection cannot
-    fix this at ANY value; it's a data-coverage question, not a
-    pruning question. An earlier version of this function conflated
-    the two, causing it to demand zero critical tokens missing even
-    when several were unfixable by construction -- which meant the
-    coverage-based fallback fired on every real run, silently
-    defeating the vocabulary-pruning goal every single time."""
+    Parameters
+    ----------
+    results : list (required)
+        The per-candidate rows from ``evaluate_min_freq_candidates``,
+        ordered by ascending ``min_freq``.
+
+    Returns
+    -------
+    dict
+        The chosen row plus a ``selection_reason`` string; an empty dict
+        if ``results`` is empty. If no candidate meets the target, the
+        highest-coverage row is returned with a FALLBACK reason.
+
+    Example
+    -------
+    >>> choose_min_freq(evaluate_min_freq_candidates(freq, [1, 2, 4], CRITICAL_TOKENS))
+    {'min_freq': 4, 'vocab_size': 6627, 'coverage': 0.962, ..., 'selection_reason': 'largest min_freq meeting coverage>=0.95'}
+    """
     if not results:
         return {}
 
-    tokens_never_present = set(results[0]["critical_missing_tokens"])  # min_freq=1 result, the most permissive
+    tokens_never_present = set(results[0]["critical_missing_tokens"])  # the most permissive (min_freq=1) result
 
     qualifying = [r for r in results if r["coverage"] >= MIN_COVERAGE_TARGET]
     if qualifying:
@@ -84,6 +84,19 @@ def choose_min_freq(results: list) -> dict:
 
 
 def main():
+    """Re-derive ``min_freq`` and ``max_seq_len`` from train.csv and
+    write them to ``CONFIG_OUT_PATH``.
+
+    Returns
+    -------
+    None
+        Writes config/classifier_cnn_thresholds.json and prints the
+        candidate evaluation table.
+
+    Example
+    -------
+    >>> main()  # run as a script
+    """
     print(f"Loading real training data from: {TRAIN_CSV_PATH}")
     train_df = pd.read_csv(TRAIN_CSV_PATH)
     queries = train_df["query"].astype(str).tolist()

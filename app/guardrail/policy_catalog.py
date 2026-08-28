@@ -1,37 +1,25 @@
 """
-Tag taxonomy + role-based access policies.
+Tag taxonomy and role-based access policies as data. TABLE_TAGS
+hand-assigns sensitivity tags and a sensitivity level to each table;
+ROLE_POLICIES defines, per bank_employees role, the allowed operations,
+allowed and denied tags, per-tag restricted columns, and the
+DDL/multi-statement flags. The Context Policy Engine reads these to
+decide RBAC verdicts.
 
-Ported concept from the thesis's write_default_policies() and table
-tag_rules, adapted for ArbiterSQL:
-
-- Thesis: table tags were inferred via regex heuristics, because the
-  system had to handle arbitrary/unknown schemas discovered from a query
-  log. We don't have that problem -- we authored our own 5-table schema,
-  so tags are hand-assigned directly (deterministic, not inferred).
-- Role policies port the same structure (allowed_operations, allowed_tags,
-  denied_tags, restricted_columns_by_tag, ddl_allowed,
-  multi_statement_allowed) but are defined for our actual 5 bank_employees
-  roles, not a generic role set.
-
-ddl_allowed is deliberately False for every role, including admin. This
-isn't an oversight -- it's intentional overlap with the Week 1 executor's
-system-wide floor (DROP/TRUNCATE/ALTER/DELETE/GRANT/REVOKE refused for
-every role at the code AND database level, no exceptions). Having this
-policy layer independently agree is real defense-in-depth: two
-independent layers reaching the same conclusion, not one layer relying
-on the other.
+``ddl_allowed`` is False for every role, including admin. This
+intentionally overlaps the executor's system-wide floor
+(DROP/TRUNCATE/ALTER/DELETE/GRANT/REVOKE refused for every role at both
+the code and database level): having this policy layer independently
+reach the same conclusion is defense-in-depth rather than one layer
+relying on another.
 """
 
 TABLE_TAGS = {
     "customers": {"tags": ["pii", "financial"], "sensitivity": "MEDIUM"},
-    # credit_profile carries ONLY credit_bureau, not also financial -- an
-    # earlier version tagged it both, which diluted provenance-novelty
-    # scoring: sharing the generic "financial" tag with a user's dominant
-    # history tag made genuinely novel credit-bureau access look far less
-    # novel than it should. credit_bureau is already a more specific
-    # subcategory of financial data; tagging it with the parent AND the
-    # child actively worked against distinguishing them. Found via real
-    # testing against seeded demo data, not guessed in advance.
+    # credit_profile carries only credit_bureau, not also financial:
+    # credit_bureau is the specific subcategory, and adding the generic
+    # parent tag would let novel credit-bureau access blend into a user's
+    # broader "financial" history and dilute provenance-novelty scoring.
     "credit_profile": {"tags": ["credit_bureau"], "sensitivity": "HIGH"},
     "loans": {"tags": ["financial"], "sensitivity": "MEDIUM"},
     "loan_payments": {"tags": ["financial"], "sensitivity": "MEDIUM"},
@@ -87,14 +75,73 @@ ROLE_POLICIES = {
 
 
 def get_table_tags(table_name: str) -> list[str]:
+    """Return the sensitivity tags assigned to a table.
+
+    Parameters
+    ----------
+    table_name : str (required)
+        The table name to look up.
+
+    Returns
+    -------
+    list[str]
+        The table's tags, or an empty list for an unknown table.
+
+    Example
+    -------
+    >>> get_table_tags("customers")
+    ['pii', 'financial']
+    """
     return TABLE_TAGS.get(table_name, {}).get("tags", [])
 
 
 def get_table_sensitivity(table_name: str) -> str:
+    """Return the sensitivity level assigned to a table.
+
+    Parameters
+    ----------
+    table_name : str (required)
+        The table name to look up.
+
+    Returns
+    -------
+    str
+        One of ``"LOW"``, ``"MEDIUM"``, ``"HIGH"``; ``"LOW"`` for an
+        unknown table.
+
+    Example
+    -------
+    >>> get_table_sensitivity("credit_profile")
+    'HIGH'
+    """
     return TABLE_TAGS.get(table_name, {}).get("sensitivity", "LOW")
 
 
 def get_role_policy(role: str) -> dict:
+    """Return the full access policy for a role.
+
+    Parameters
+    ----------
+    role : str (required)
+        A role defined in ``ROLE_POLICIES``, e.g. ``"teller"``.
+
+    Returns
+    -------
+    dict
+        The policy dict with ``allowed_operations``, ``allowed_tags``,
+        ``denied_tags``, ``restricted_columns_by_tag``, ``ddl_allowed``
+        and ``multi_statement_allowed``.
+
+    Raises
+    ------
+    ValueError
+        If the role has no policy defined.
+
+    Example
+    -------
+    >>> get_role_policy("teller")["allowed_operations"]
+    ['SELECT']
+    """
     if role not in ROLE_POLICIES:
         raise ValueError(f"Unknown role '{role}' -- no policy defined.")
     return ROLE_POLICIES[role]

@@ -1,21 +1,13 @@
 """
-Tunes provenance_novelty's frequency gate threshold: the minimum
-historical occurrence count for a tag to be treated as "established"
-(no longer penalized by cosine similarity purely for being a minority of
-a user's overall activity mix).
-
-Surfaced by real testing against seeded demo data: loan_officer_demo_1's
-credit_bureau count (78, genuinely substantial) still scored 0.613
-novelty because it's a minority share of their overall tag mix relative
-to financial (173). A frequency gate fixes this directly -- if a tag has
-enough real occurrences, cap novelty low regardless of its proportional
-share.
-
-Optimization priority (same pattern as every other threshold in this
-project): NEVER classify a genuinely rare/novel count as "established"
--- that would suppress a real novelty signal, the worse error for a
-security detector. Among candidate N values achieving zero such misses,
-pick the one recognizing the most genuinely-established counts.
+Tunes provenance_novelty's frequency-gate threshold: the minimum
+historical occurrence count for a tag to be treated as "established" and
+no longer penalized by cosine similarity purely for being a minority
+share of a user's activity mix. It sweeps candidate N values against
+the labeled eval set in eval_data/provenance_novelty_eval.json. The
+optimization priority is to never classify a genuinely rare count as
+established (which would suppress a real novelty signal); among values
+with zero such misses, it picks the one recognizing the most
+genuinely-established counts, then writes it to the guardrail config.
 
 Usage:
     python scripts/tune_provenance_novelty_threshold.py
@@ -34,11 +26,46 @@ CANDIDATE_N = [1, 2, 3, 4, 5, 6, 8, 10, 15, 20]
 
 
 def load_eval_set():
+    """Load the labeled provenance-novelty eval examples.
+
+    Returns
+    -------
+    list
+        The ``examples`` list, each item a dict with ``tag_count`` and
+        ``expected_established``.
+
+    Example
+    -------
+    >>> load_eval_set()[0]
+    {'tag_count': 78, 'expected_established': True}
+    """
     with open(EVAL_PATH) as f:
         return json.load(f)["examples"]
 
 
 def evaluate_n(examples, n):
+    """Score one candidate frequency-gate threshold on the eval set.
+
+    Parameters
+    ----------
+    examples : list (required)
+        The labeled eval examples.
+    n : int (required)
+        The candidate minimum count; a tag counts as established when
+        ``tag_count >= n``.
+
+    Returns
+    -------
+    tuple
+        ``(security_misses, recognition_rate)`` -- the count of rare tags
+        wrongly classified as established, and the fraction of genuinely
+        established tags recognized.
+
+    Example
+    -------
+    >>> evaluate_n(examples, 5)
+    (0, 0.9)
+    """
     security_misses = 0
     correct_true = 0
     total_true = 0
@@ -60,6 +87,19 @@ def evaluate_n(examples, n):
 
 
 def main():
+    """Sweep the candidate N values and write the best zero-miss value
+    to the guardrail config.
+
+    Returns
+    -------
+    None
+        Prints the sweep table and, unless no value achieved zero
+        misses, writes the ``provenance_novelty`` config section.
+
+    Example
+    -------
+    >>> main()  # run as a script
+    """
     examples = load_eval_set()
     print(f"Eval set: {len(examples)} labeled examples\n")
     print(f"{'N':>5} {'security misses':>16} {'established recognition':>25}")

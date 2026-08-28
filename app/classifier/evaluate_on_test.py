@@ -1,19 +1,11 @@
 """
-evaluate_on_test.py — the ONLY place in this pipeline that touches the
-test set. Deliberately a separate script from train_fusion_model.py,
-not a flag or an extra block tacked onto training.
-
-RUN THIS EXACTLY ONCE, and only after every architecture/hyperparameter
-decision is completely finalized based on VALIDATION results alone
-(whether that's the baseline as-is, or after a full hyperparameter
-search). Do not run this, look at the result, and then go back and
-change anything -- doing so turns the test set into a second
-validation set and invalidates it as an unbiased estimate. If you find
-yourself wanting to tune further after seeing this script's output,
-that's a sign this was run too early, not a normal iteration step.
-
-Loads the model already trained and saved by train_fusion_model.py
-(fusion_model.keras) -- does NOT retrain anything.
+The only script in this pipeline that touches the test set. It loads
+the model already trained by train_fusion_model.py (it does not
+retrain), evaluates it on the held-out test split, prints the final
+metrics, and saves the raw test predictions. It prompts for
+confirmation that all tuning decisions were finalized against
+validation first, since re-running it after seeing the result and
+changing anything would turn the test set into a second validation set.
 
 Usage:
     python app/classifier/evaluate_on_test.py
@@ -32,6 +24,29 @@ MODEL_PATH = os.path.join(PROCESSED_DIR, "fusion_model.keras")
 
 
 def evaluate_binary_classifier(y_true, y_pred_proba, threshold: float = 0.5) -> dict:
+    """Compute ROC-AUC plus precision/recall/F1 and a confusion matrix
+    at a fixed decision threshold.
+
+    Parameters
+    ----------
+    y_true : array-like (required)
+        True binary labels.
+    y_pred_proba : array-like (required)
+        Predicted probabilities of the positive class.
+    threshold : float, optional (default 0.5)
+        Decision boundary applied to the probabilities.
+
+    Returns
+    -------
+    dict
+        ``{"roc_auc", "f1", "precision", "recall", "threshold",
+        "confusion_matrix": {"tn", "fp", "fn", "tp"}}``.
+
+    Example
+    -------
+    >>> evaluate_binary_classifier([0, 1], [0.2, 0.8])["f1"]
+    1.0
+    """
     y_true = np.asarray(y_true).astype(int)
     y_pred_proba = np.asarray(y_pred_proba).astype(float).ravel()
     try:
@@ -49,6 +64,19 @@ def evaluate_binary_classifier(y_true, y_pred_proba, threshold: float = 0.5) -> 
 
 
 def main():
+    """Evaluate the saved model on the test split, print the final
+    metrics, and write ``test_predictions.csv``.
+
+    Returns
+    -------
+    None
+        Returns early without evaluating if the confirmation prompt is
+        not answered ``yes``.
+
+    Example
+    -------
+    >>> main()  # run as a script
+    """
     print("=" * 70)
     print("FINAL TEST SET EVALUATION -- this should only ever be run ONCE,")
     print("after every tuning decision is completely finalized against VAL.")

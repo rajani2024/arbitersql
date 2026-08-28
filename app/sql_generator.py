@@ -1,26 +1,14 @@
 """
-SQL Generation Agent — the first genuinely "agentic" component: takes a
-natural-language question, retrieves the relevant schema (previous
-component), and asks Claude to write a real SQL query against it.
-
-Deliberately unguarded at this stage — no policy checks, no ML threat
-classifier, nothing stopping a malicious or malformed query from being
-proposed. That's intentional: Week 2 adds the Guardrail Agent specifically
-to sit between this agent's output and actual execution, and the value
-of that guardrail is much easier to demonstrate once you've seen this
-agent operating without one first.
-
-Two safety defaults ARE in place even at this "unguarded" stage, though,
-and it's worth being clear on why they're not the same thing as the
-Week 2 guardrail:
-  1. Prompt-level instruction restricting to SELECT-only (a prompt
-     instruction, not enforcement -- a sufficiently adversarial input
-     could try to talk the model out of it; this is a baseline sanity
-     default, not a security control).
-  2. DB-level permission lockdown (arbitersql_app has SELECT-only grants)
-     -- this one IS a real enforcement layer, independent of the LLM's
-     behavior, which is exactly the kind of defense-in-depth this whole
-     project is about.
+SQL Generation Agent: it takes a natural-language question, retrieves
+the relevant schema via schema_retriever, builds a per-role system
+prompt from policy_catalog, and asks Claude (through a single
+tool-call) to write a MySQL query against that schema. It returns the
+query, an explanation, and partial-compliance metadata; it does not
+enforce policy itself, since the guardrail layer and the database's own
+role-scoped grants sit between this output and execution. The system
+prompt restricts the model to the operations and columns allowed for
+the role, but that is a soft instruction; the hard enforcement is
+downstream.
 """
 
 import os
@@ -58,21 +46,25 @@ Rules:
 
 
 def _build_system_prompt(role: str) -> str:
-    """Built per-role from policy_catalog.py's REAL policy -- both
-    allowed_operations AND restricted_columns_by_tag -- instead of the
-    generator only knowing about operations and being blind to column
-    restrictions.
+    """Build the system prompt for a role from its real policy, filling in
+    both the allowed operations and the columns restricted for that role
+    so the generator has the full policy picture, not just operations.
 
-    Found via real testing: asked to comprehensively answer a genuinely
-    vague question ("show me all payment records alongside all customer
-    records"), the generator correctly followed the "be comprehensive"
-    rule above -- but had NO visibility into which comprehensive choice
-    happened to include a column forbidden for the role (e.g.
-    support_agent + annual_inc), producing a query RBAC then correctly
-    BLOCKED outright, with no retry. Same root cause and same fix
-    pattern as the earlier allowed_operations gap: the generator was
-    making a reasonable call with an incomplete picture of the real
-    policy, not being careless.
+    Parameters
+    ----------
+    role : str (required)
+        The requester's business role, e.g. ``"support_agent"``.
+
+    Returns
+    -------
+    str
+        ``SYSTEM_PROMPT_TEMPLATE`` with ``allowed_operations`` and the
+        restricted-columns line filled in for the role.
+
+    Example
+    -------
+    >>> _build_system_prompt("teller")
+    'You are a SQL generation agent for a MySQL banking database.\\n...'
     """
     policy = get_role_policy(role)
     allowed_operations = ", ".join(policy["allowed_operations"])
@@ -104,6 +96,17 @@ _anthropic_client = None
 
 
 def _get_client():
+    """Return the shared Anthropic client, constructing it on first use.
+
+    Returns
+    -------
+    anthropic.Anthropic
+        The cached client instance.
+
+    Example
+    -------
+    >>> _get_client().messages  # ready to call
+    """
     global _anthropic_client
     if _anthropic_client is None:
         _anthropic_client = anthropic.Anthropic()
@@ -111,8 +114,33 @@ def _get_client():
 
 
 def generate_sql(question: str, role: str, previous_attempt: dict | None = None) -> dict:
-    """Returns {"sql": str, "explanation": str, "tables_used": list[str],
-    "partial_compliance": bool, "declined_part_summary": str}."""
+    """Retrieve the relevant schema for a question and ask Claude to write
+    a MySQL query for it under the given role's policy.
+
+    Parameters
+    ----------
+    question : str (required)
+        The natural-language question.
+    role : str (required)
+        The requester's business role, used to build the system prompt.
+    previous_attempt : dict | None, optional (default None)
+        A prior rejected attempt to correct, with ``sql`` and
+        ``rejection_reason`` keys; when provided, its content is appended
+        to the prompt as retry context.
+
+    Returns
+    -------
+    dict
+        ``{"sql": str, "explanation": str, "tables_used": list[str],
+        "partial_compliance": bool, "declined_part_summary": str}``.
+        ``sql`` is ``""`` when the question cannot or should not be
+        answered, or when no tool call was returned.
+
+    Example
+    -------
+    >>> generate_sql("How many customers are in California?", role="teller")
+    {'sql': "SELECT COUNT(*) FROM customers WHERE addr_state = 'CA'", 'explanation': '...', ...}
+    """
     retrieved = retrieve_relevant_tables(question)
     schema_context = "\n\n".join(r["document"] for r in retrieved)
     tables_available = [r["table"] for r in retrieved]
@@ -174,10 +202,10 @@ def generate_sql(question: str, role: str, previous_attempt: dict | None = None)
                 "sql": block.input["sql"],
                 "explanation": block.input["explanation"],
                 "tables_used": tables_available,
-                # .get() with defaults, not direct indexing -- these are
-                # NEW fields; a model response that omits them despite
-                # being in "required" should degrade safely (treated as
-                # "nothing to report") rather than crash the whole node.
+                # .get() with defaults rather than indexing: a model
+                # response that omits these fields despite them being
+                # "required" degrades to "nothing to report" instead of
+                # crashing the node.
                 "partial_compliance": block.input.get("partial_compliance", False),
                 "declined_part_summary": block.input.get("declined_part_summary", ""),
             }

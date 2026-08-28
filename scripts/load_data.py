@@ -1,18 +1,12 @@
 """
-Day 2 — Step 2: Bulk-load staged CSVs into MySQL.
-
-Uses LOAD DATA LOCAL INFILE for fast bulk import (see prior version's
-comments for why). This version adds two things:
-
-1. TRUNCATEs each target table before loading, so the script is safely
-   rerunnable -- important while we're still debugging the pipeline,
-   since re-running against already-populated tables would cause
-   duplicate-key rows to be silently skipped, muddying any diagnosis.
-
-2. Prints MySQL's actual warnings after each LOAD -- by default, LOAD
-   DATA LOCAL INFILE discards problem rows (bad dates, truncated
-   strings, duplicate keys, etc.) *silently*. We need to see the real
-   reason before we can fix it, not guess.
+Bulk-loads the staged CSVs (customers, credit_profile, loans) into
+MySQL with server-side ``LOAD DATA INFILE``. Each target table is
+truncated first, in child-to-parent order, so the script is safely
+rerunnable, and MySQL's warnings are printed after each load, since
+``LOAD DATA`` otherwise discards problem rows (bad dates, truncated
+strings, duplicate keys) silently. The CSVs are read from the container
+path that docker-compose.yml mounts, so the server reads the files
+directly with no client streaming.
 
 Usage:
     python scripts/load_data.py
@@ -46,6 +40,18 @@ TABLES_IN_TRUNCATE_ORDER = ["loans", "credit_profile", "customers"]
 
 
 def get_connection():
+    """Open a root pymysql connection to the configured database.
+
+    Returns
+    -------
+    pymysql.connections.Connection
+        A connection as ``root`` to ``MYSQL_DATABASE``, using host/port
+        from the environment.
+
+    Example
+    -------
+    >>> conn = get_connection()
+    """
     return pymysql.connect(
         host=os.getenv("MYSQL_HOST", "127.0.0.1"),
         port=int(os.getenv("MYSQL_PORT", 3306)),
@@ -56,6 +62,23 @@ def get_connection():
 
 
 def main():
+    """Truncate the target tables and bulk-load each staged CSV, printing
+    warnings and the resulting row count per table.
+
+    Returns
+    -------
+    None
+        Writes to the database and prints progress.
+
+    Raises
+    ------
+    FileNotFoundError
+        If a staged CSV is missing (run prepare_lendingclub.py first).
+
+    Example
+    -------
+    >>> main()  # run as a script
+    """
     conn = get_connection()
     try:
         with conn.cursor() as cur:
@@ -74,11 +97,10 @@ def main():
                         "scripts/prepare_lendingclub.py first."
                     )
 
-                # Server-side path: docker-compose.yml mounts ./data on the
-                # host to /var/lib/mysql-files/data inside the container,
-                # so the server can read this file directly -- no client
-                # streaming involved, which is what was silently truncating
-                # the loans.csv load under LOCAL INFILE.
+                # docker-compose.yml mounts ./data to
+                # /var/lib/mysql-files/data in the container, so the
+                # server reads this file directly with no client
+                # streaming.
                 server_path = f"/var/lib/mysql-files/data/processed/{filename}"
 
                 print(f"\nLoading {filename} into `{table}`...")
@@ -93,8 +115,7 @@ def main():
                 cur.execute(load_sql)
                 conn.commit()
 
-                # Surface exactly what MySQL skipped and why, instead of
-                # silently accepting a lower row count.
+                # Surface exactly what MySQL skipped and why.
                 cur.execute("SHOW WARNINGS LIMIT 20")
                 warnings = cur.fetchall()
                 if warnings:

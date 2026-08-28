@@ -1,18 +1,11 @@
 """
-Diagnostic: compare row counts across our staging CSVs two ways.
-
-1. "Naive" count = counting raw newline characters. If a field contains
-   an embedded newline (e.g. a multi-line loan title), this OVER-counts,
-   because one logical row spans multiple physical lines.
-
-2. "CSV-aware" count = using Python's csv module, which correctly
-   understands quoted fields and won't be fooled by a newline inside them.
-
-If loans.csv's CSV-aware count doesn't match customers.csv's count, the
-bug is in generation (prepare_lendingclub.py). If the CSV-aware counts
-DO match across files but MySQL still loads fewer loans rows, the bug
-is in how LOAD DATA is parsing the file (likely a LINES TERMINATED BY
-mismatch, e.g. Windows CRLF vs the LF we told MySQL to expect).
+Diagnostic that counts rows in each staging CSV two ways: a naive
+newline count, and a CSV-aware count that understands quoted fields
+with embedded newlines. A mismatch between the two means some rows
+contain multi-line fields. If the CSV-aware counts match across files
+but MySQL loads fewer rows, the problem is in how ``LOAD DATA`` parses
+the file (often a line-terminator mismatch). It also prints the
+per-file field-count distribution.
 
 Usage:
     python scripts/diagnose_csv_rowcounts.py
@@ -26,12 +19,47 @@ FILES = ["customers.csv", "credit_profile.csv", "loans.csv"]
 
 
 def naive_line_count(path: Path) -> int:
+    """Count physical lines in a file by newline character.
+
+    Parameters
+    ----------
+    path : pathlib.Path (required)
+        The file to count.
+
+    Returns
+    -------
+    int
+        The number of newline-delimited lines; over-counts rows with
+        embedded newlines.
+
+    Example
+    -------
+    >>> naive_line_count(Path("data/processed/customers.csv"))
+    2260668
+    """
     with open(path, "rb") as f:
         return sum(1 for _ in f)
 
 
 def csv_aware_row_count(path: Path):
-    """Returns (row_count, max_field_count, rows_with_unexpected_field_count)."""
+    """Count logical CSV rows and tally how many fields each row has.
+
+    Parameters
+    ----------
+    path : pathlib.Path (required)
+        The CSV file to read.
+
+    Returns
+    -------
+    tuple
+        ``(row_count, field_counts)`` where ``field_counts`` maps a
+        field count to the number of rows with that many fields.
+
+    Example
+    -------
+    >>> csv_aware_row_count(Path("data/processed/customers.csv"))
+    (2260668, {11: 2260668})
+    """
     with open(path, newline="", encoding="utf-8") as f:
         reader = csv.reader(f)
         rows = 0
@@ -44,6 +72,18 @@ def csv_aware_row_count(path: Path):
 
 
 def main():
+    """Print both row counts and the field-count distribution for each
+    staging CSV.
+
+    Returns
+    -------
+    None
+        Writes the comparison to stdout; missing files are skipped.
+
+    Example
+    -------
+    >>> main()  # run as a script
+    """
     for filename in FILES:
         path = PROCESSED_DIR / filename
         if not path.exists():

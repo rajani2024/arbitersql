@@ -1,43 +1,22 @@
 """
-static_features.py — the 27 statistical features from the thesis,
-ported deliberately, not copy-pasted.
+Computes the 27 statistical (non-text) features that form the fusion
+classifier's static branch. Given a SQL string, it produces a fixed
+27-key dict covering structure (statement/clause/join counts, nesting
+depth), risk lexicon hits (risky tokens and functions, encoding
+functions, tautology patterns), obfuscation signals (character and
+token Shannon entropy, numeric/rare-token ratios, percent- and
+backslash-escape indicators), comment presence, and sensitive-name
+scoring.
 
-WHAT CHANGED FROM THE THESIS, AND WHY:
-
-The thesis's own parse_query() (found in the notebook) is a hand-rolled
-sqlparse-based parser -- the exact same category of fragile,
-token-scanning approach we ourselves outgrew in THIS project after
-finding 4 real bugs (an arithmetic decimal fragment, a COALESCE default
-value, COUNT(*) mixed with real columns, a CTE name mistaken for a
-hallucinated table) and migrating to sqlglot's real AST parsing. Rather
-than porting the thesis's fragile parser alongside its features, this
-module reuses our OWN hardened, 35-test-case-verified query_parser.py
-for tables/columns/operation/has_group_by/has_aggregate, and adds a
-small, new sqlglot-based helper (_ast_facts) for the few things
-query_parser.py doesn't currently expose but these features need:
-clause presence, join count, function-call names, statement count.
-
-WHAT STAYED VERBATIM, AND WHY: the tokenizer, Shannon entropy functions,
-and domain-knowledge lexicons (risky tokens/functions, tautology
-patterns, sensitive-name patterns) are genuinely solid, pure-Python,
-parser-independent logic -- no reason to touch what wasn't broken.
-Comment/tautology detection also stayed as direct text regex (not moved
-to AST) -- these are inherently lexical concepts (does this literal
-text contain a comment marker / a tautology shape), not structural
-ones, so a raw regex is the right tool here, matching the thesis's own
-reasonable choice.
-
-IMPORTANT, stated plainly, matching the same discipline used for the
-sqlglot migration itself: the AST-dependent helper (_ast_facts) could
-not be executed against a live sqlglot installation while being
-written -- no network access to install it in that environment. Every
-claim about its exact behavior is based on knowledge of sqlglot's
-documented API, not verified execution. Everything else in this file
-(tokenizer, entropy, lexicon matching, the overall feature-assembly
-logic) IS pure Python with no sqlglot dependency and was tested
-directly. A real, aggressive test suite for the AST-dependent parts
-specifically is the next real verification step and is not optional,
-given how much depends on this being correct.
+Structural facts come from the project's own hardened query_parser.py
+plus a small sqlglot helper (``_ast_facts``) for clause presence, join
+count, function names, and statement count. SQL-injection payloads are
+often fragments that do not parse on their own, so ``_ast_facts`` tries
+the raw text, then a bounded set of wrapping strategies, then a regex
+fallback for function names; statement count is always derived from the
+unwrapped text so a stacked-query injection is never masked.
+Comment and tautology detection stay as direct regex on the raw text,
+since they are lexical rather than structural concepts.
 """
 
 import math
@@ -54,7 +33,7 @@ sys.path.insert(0, str(Path(__file__).parent.parent / "guardrail"))
 from query_parser import parse_query, DIALECT
 
 # ============================================================
-# Verbatim from the thesis: text normalization, tokenizer, entropy
+# Text normalization, tokenizer, entropy
 # ============================================================
 
 _TOKEN_RE = re.compile(
@@ -65,10 +44,28 @@ _TOKEN_RE = re.compile(
 
 
 def clean_query_text(q) -> str:
-    """Normalize/sanitize raw SQL text before tokenizing -- NFKC
-    normalization, strip control characters, space out comment markers
-    so tokenization doesn't merge them into adjacent tokens, collapse
-    whitespace."""
+    """Normalize raw SQL text before tokenizing.
+
+    Applies NFKC normalization, replaces control characters with spaces,
+    pads comment markers so they do not merge with adjacent tokens, and
+    collapses whitespace.
+
+    Parameters
+    ----------
+    q : any (required)
+        The raw query; ``None`` yields ``""`` and non-strings are
+        coerced with ``str``.
+
+    Returns
+    -------
+    str
+        The normalized single-line query text.
+
+    Example
+    -------
+    >>> clean_query_text("SELECT 1--x")
+    'SELECT 1 -- x'
+    """
     if q is None:
         return ""
     q = str(q)
@@ -82,6 +79,24 @@ def clean_query_text(q) -> str:
 
 
 def tokenize_query(text: str) -> list:
+    """Tokenize normalized SQL text into lower-cased tokens
+    (identifiers/keywords, numeric literals, single symbols).
+
+    Parameters
+    ----------
+    text : str (required)
+        The query text; a non-string returns ``[]``.
+
+    Returns
+    -------
+    list
+        The tokens in order.
+
+    Example
+    -------
+    >>> tokenize_query("SELECT a FROM t WHERE x = 1")
+    ['select', 'a', 'from', 't', 'where', 'x', '=', '1']
+    """
     if not isinstance(text, str):
         return []
     norm = clean_query_text(text)
@@ -89,8 +104,27 @@ def tokenize_query(text: str) -> list:
 
 
 def shannon_entropy_chars(text: str) -> float:
-    """Entropy over characters -- higher = more randomness/obfuscation,
-    lower = typical structured, human-written SQL."""
+    """Compute Shannon entropy over the characters of a string.
+
+    Higher values indicate more randomness or obfuscation; typical
+    human-written SQL is lower.
+
+    Parameters
+    ----------
+    text : str (required)
+        The text to measure; an empty or non-string input returns
+        ``0.0``.
+
+    Returns
+    -------
+    float
+        Entropy in bits per character.
+
+    Example
+    -------
+    >>> round(shannon_entropy_chars("aaaa"), 3)
+    0.0
+    """
     if not isinstance(text, str) or not text:
         return 0.0
     counts = Counter(text)
@@ -103,6 +137,23 @@ def shannon_entropy_chars(text: str) -> float:
 
 
 def shannon_entropy_tokens(tokens: list) -> float:
+    """Compute Shannon entropy over a list of tokens.
+
+    Parameters
+    ----------
+    tokens : list (required)
+        The tokens to measure; an empty list returns ``0.0``.
+
+    Returns
+    -------
+    float
+        Entropy in bits per token.
+
+    Example
+    -------
+    >>> round(shannon_entropy_tokens(["a", "b", "a", "b"]), 3)
+    1.0
+    """
     if not tokens:
         return 0.0
     counts = Counter(tokens)
@@ -115,7 +166,7 @@ def shannon_entropy_tokens(tokens: list) -> float:
 
 
 # ============================================================
-# Verbatim from the thesis: domain-knowledge lexicons
+# Domain-knowledge lexicons
 # ============================================================
 
 RISKY_SINGLE_TOKENS = {
@@ -134,17 +185,9 @@ ENCODING_FUNCTIONS = {
 
 TAUTOLOGY_PATTERNS = [
     re.compile(r"\bor\b\s+1\s*=\s*1\b", re.IGNORECASE),
-    # NOTE: the trailing \b (word boundary) from the original thesis
-    # patterns was REMOVED here -- found via real testing to be a
-    # genuine bug, not a porting change. \b only matches at a
-    # word/non-word character transition, but these patterns end with
-    # a closing quote ('), which is punctuation, not a word character
-    # -- meaning \b immediately after it can essentially never match in
-    # realistic text. Confirmed directly: the original patterns (with
-    # the trailing \b) failed to match "OR '1'='1'" entirely, silently
-    # making the quoted-string tautology detection non-functional in
-    # the source notebook -- only the unquoted "OR 1=1" variant
-    # (ending in a digit, a real word character) ever actually worked.
+    # The quoted-string patterns have no trailing \b: they end in a
+    # quote, which is not a word character, so a word boundary there
+    # would never match.
     re.compile(r"\bor\b\s+'1'\s*=\s*'1'", re.IGNORECASE),
     re.compile(r'\bor\b\s+"1"\s*=\s*"1"', re.IGNORECASE),
 ]
@@ -191,23 +234,35 @@ STATIC_FEATURE_COLS = [
 
 
 # ============================================================
-# NEW: sqlglot-based AST facts, replacing the thesis's fragile
-# sqlparse-based parse_query() for the STRUCTURAL features
-# specifically (clause presence, join count, function names,
-# statement count). UNTESTED against a live sqlglot install -- see
-# module docstring.
+# sqlglot-based AST facts for the structural features (clause
+# presence, join count, function names, statement count).
 # ============================================================
 
 def _count_statements_fallback(sql: str) -> int:
-    """Quote-aware semicolon counting -- used ONLY when sqlglot itself
-    cannot parse the raw text at all. Deliberately NOT a naive count --
-    that was the EXACT bug already found and fixed in query_parser.py's
-    own sqlglot migration (a semicolon inside a string literal, e.g.
-    'A;B', must never be treated as a statement boundary). Walks the
-    string tracking quote-state explicitly (handling doubled '' escapes
-    inside quotes), splitting only on semicolons found OUTSIDE any
-    quoted string, then counts non-empty resulting segments (so a
-    single trailing semicolon doesn't inflate the count)."""
+    """Count SQL statements by quote-aware semicolon splitting, used only
+    when sqlglot cannot parse the raw text.
+
+    It tracks quote state (including doubled ``''`` escapes) so a
+    semicolon inside a string literal is not treated as a statement
+    boundary, and counts non-empty segments so a trailing semicolon does
+    not inflate the count.
+
+    Parameters
+    ----------
+    sql : str (required)
+        The raw query text.
+
+    Returns
+    -------
+    int
+        The number of statements (at least 1 for non-empty input, 0 for
+        empty).
+
+    Example
+    -------
+    >>> _count_statements_fallback("SELECT 1; DROP TABLE t")
+    2
+    """
     if not sql or not sql.strip():
         return 0
 
@@ -244,16 +299,12 @@ def _count_statements_fallback(sql: str) -> int:
     return max(1, len(non_empty))
 
 
-# Bounded set of wrapping strategies for genuinely malformed fragments --
-# real SQL injection payloads are DESIGNED to be inserted into an
-# existing query's string context, not submitted as complete queries on
-# their own, so a bare fragment routinely fails sqlglot.parse() even
-# though it contains real, meaningful SQL structure (e.g. a genuine
-# function call like SLEEP(5)). None of these strategies is guaranteed
-# to correctly replicate the fragment's ORIGINAL assumed injection
-# context (unknowable in general -- we don't have the vulnerable app's
-# own surrounding query text) -- this is a best-effort attempt to
-# recover real structure where possible, not a claim of perfect recovery.
+# Bounded set of wrapping strategies for fragment-shaped payloads. SQL
+# injection payloads are designed to be inserted into an existing
+# query's context, so a bare fragment often fails sqlglot.parse() even
+# though it contains real structure (e.g. a SLEEP(5) call). The original
+# injection context is unknowable in general, so these are a best-effort
+# attempt to recover structure, not a claim of exact reconstruction.
 _WRAP_STRATEGIES = [
     lambda s: f"SELECT * FROM t WHERE x = {s}",   # continuing a comparison, no assumed open quote
     lambda s: f"SELECT * FROM t WHERE {s}",         # fragment IS the whole boolean condition
@@ -265,21 +316,29 @@ _NOT_A_FUNCTION_FALLBACK = {"in", "exists", "values", "and", "or", "not", "selec
 
 
 def _extract_function_names_fallback(sql: str) -> list:
-    """Regex-based function-name detection -- used ONLY as the last
-    resort, when sqlglot cannot parse the text even after every
-    wrapping attempt above. Less precise than real AST parsing, but far
-    better than silently returning zero for a query that clearly
-    contains a real function call. Deliberately narrow: only detects
-    the CALL SITE (an identifier immediately followed by '('), never
-    tries to extract or interpret anything INSIDE the parens. Reaching
-    into argument contents via regex was exactly the mechanism behind
-    the COALESCE-default-value bug found during the sqlglot migration
-    (a function's second argument getting concatenated into a fake
-    column name) -- deliberately not repeating that mistake here by
-    keeping this fallback scoped to name detection only. Also excludes
-    a small set of SQL keywords that can be followed by '(' without
-    being a function call (IN/EXISTS/VALUES/etc.), which would
-    otherwise inflate function_count with false positives."""
+    """Detect function call sites by regex, as a last resort when sqlglot
+    cannot parse the text even after wrapping.
+
+    It matches only the call site (an identifier immediately before
+    ``(``) and never interprets argument contents, and it excludes SQL
+    keywords that can precede ``(`` without being function calls
+    (IN/EXISTS/VALUES/etc.).
+
+    Parameters
+    ----------
+    sql : str (required)
+        The raw query text.
+
+    Returns
+    -------
+    list
+        Lower-cased function names in order of appearance.
+
+    Example
+    -------
+    >>> _extract_function_names_fallback("1' OR SLEEP(5)--")
+    ['sleep']
+    """
     names = []
     for m in _FUNCTION_CALL_FALLBACK_RE.finditer(sql):
         name = m.group(1).lower()
@@ -289,13 +348,27 @@ def _extract_function_names_fallback(sql: str) -> list:
 
 
 def check_command_fallback(sql: str) -> bool:
-    """Lightweight diagnostic: does this query's raw parse (before any
-    wrapping) degrade to sqlglot's low-fidelity Command fallback?
-    Separate from _ast_facts() deliberately -- this is purely for
-    REPORTING/counting how often the fallback path gets exercised
-    across a dataset, not part of the actual feature-computation path,
-    so it doesn't touch or complicate compute_static_features_for_query()'s
-    fixed 27-key return shape."""
+    """Report whether a query's raw parse degrades to sqlglot's
+    low-fidelity ``Command`` node.
+
+    Intended for measuring how often the fallback path is exercised
+    across a dataset; it is not part of feature computation.
+
+    Parameters
+    ----------
+    sql : str (required)
+        The raw query text.
+
+    Returns
+    -------
+    bool
+        ``True`` if the first parsed statement is a ``Command`` node.
+
+    Example
+    -------
+    >>> check_command_fallback("SELECT 1")
+    False
+    """
     if not sql or not sql.strip():
         return False
     try:
@@ -306,38 +379,39 @@ def check_command_fallback(sql: str) -> bool:
 
 
 def _ast_facts(sql: str) -> dict:
-    """Returns {"num_statements", "clauses_present" (set), "join_count",
-    "function_names" (list)}.
+    """Extract the structural facts the static features need from a
+    query's AST.
 
-    num_statements is computed INDEPENDENTLY of the wrap-and-retry logic
-    below -- wrapping a fragment in a SELECT...WHERE context would
-    always show exactly 1 statement, silently masking a genuine
-    multi-statement/stacked-query injection attempt (e.g.
-    "1'; DROP TABLE users--"), which is precisely the security signal
-    this feature exists to catch. It must never be derived from wrapped
-    text.
+    ``num_statements`` is always derived from the unwrapped text, since
+    wrapping a fragment would always show one statement and mask a
+    stacked-query injection. Everything else tries the raw text, then
+    each wrapping strategy, then the regex function-name fallback.
+    Clause and join detection have no regex fallback, an accepted
+    limitation when even wrapping fails.
 
-    Everything else tries, in order: the raw text as-is (the common
-    case for complete, well-formed queries); each wrapping strategy in
-    turn (mimicking real-world injection points, for fragment-shaped
-    malicious text); and finally the regex-based function-name fallback
-    if every parse attempt fails. Clause/join detection has no regex
-    fallback -- a KNOWN, accepted limitation for the rare case where
-    even wrapping fails, stated plainly rather than silently glossed
-    over. Function detection specifically DOES get a real fallback,
-    since that was the concrete, confirmed gap found via real testing.
+    Parameters
+    ----------
+    sql : str (required)
+        The raw query text.
+
+    Returns
+    -------
+    dict
+        ``{"num_statements": int, "clauses_present": set, "join_count":
+        int, "function_names": list}``.
+
+    Example
+    -------
+    >>> _ast_facts("SELECT a FROM t JOIN u ON t.id = u.id WHERE x = 1")
+    {'num_statements': 1, 'clauses_present': {'where', 'join'}, 'join_count': 1, 'function_names': []}
     """
     empty = {"num_statements": 0, "clauses_present": set(), "join_count": 0, "function_names": []}
     if not sql or not sql.strip():
         return empty
 
-    # num_statements: independent path, see docstring above.
-    # ALSO covers sqlglot's Command-fallback mode here (see the primary
-    # check just below for the full explanation): if the raw parse
-    # degrades to a Command node, its own statement-count can't be
-    # trusted either (the parser gave up before reliably identifying
-    # real statement boundaries), so this falls back to the same
-    # quote-aware counter used for a genuine exception.
+    # num_statements: independent path (see docstring). A Command-node
+    # result is also routed to the quote-aware counter, since its own
+    # statement count cannot be trusted.
     try:
         raw_statements = [s for s in sqlglot.parse(sql, dialect=DIALECT) if s is not None]
         raw_primary_is_command = bool(raw_statements) and type(raw_statements[0]).__name__ == "Command"
@@ -347,21 +421,11 @@ def _ast_facts(sql: str) -> dict:
         raw_primary_is_command = False
         num_statements = _count_statements_fallback(sql)
 
-    # primary: a Command-fallback result is treated the SAME as "raw
-    # parsing failed" (primary=None), routing into the wrap-and-retry
-    # strategies below -- NOT treated as a successful parse to extract
-    # clauses/joins/functions from directly. Found via real testing on
-    # the classifier's adversarially diverse malicious training data:
-    # sqlglot doesn't always raise an exception on syntax it can't
-    # fully understand -- it sometimes silently returns a low-fidelity
-    # Command node instead, printing only a warning. A Command node has
-    # essentially no real internal AST, so find_all(exp.Table)/
-    # find_all(exp.Func) on it return EMPTY even when the raw text
-    # clearly contains real tables/functions -- exactly the same class
-    # of silent under-detection as the original SLEEP(5)/HEX(password)
-    # gap, just triggered by a different sqlglot behavior (a "successful"
-    # low-information parse, not a raised exception) that the original
-    # try/except alone never caught.
+    # A Command-node result is treated the same as a parse failure
+    # (primary=None) and routed into the wrapping strategies, not used
+    # directly: a Command node has no real internal AST, so find_all()
+    # on it returns nothing even when the raw text contains real tables
+    # and functions.
     primary = None
     if raw_statements and not raw_primary_is_command:
         primary = raw_statements[0]
@@ -417,10 +481,9 @@ def _ast_facts(sql: str) -> dict:
         if name:
             function_names.append(str(name).lower())
 
-    # Even a successful wrapped parse might miss a call site the regex
-    # fallback would catch (e.g. if the wrapper's own syntax swallowed
-    # part of the fragment unexpectedly) -- union in any additional
-    # names the regex finds, cheap insurance, never removes anything.
+    # Union in any names the regex fallback also finds, in case the
+    # wrapper's syntax swallowed part of the fragment; this only adds
+    # names, never removes them.
     function_names = list(dict.fromkeys(function_names + _extract_function_names_fallback(sql)))
 
     return {
@@ -432,13 +495,36 @@ def _ast_facts(sql: str) -> dict:
 
 
 # ============================================================
-# Token statistics from training data (unchanged from the thesis --
-# pure Python, no parser dependency)
+# Token statistics from training data (pure Python, no parser dependency)
 # ============================================================
 
 def build_token_stats_from_train(queries: list, min_count_for_non_rare: int = 2, rare_percentile: float = 5.0):
-    """Rare-token set derived from TRAINING data only, to avoid leakage --
-    applied to val/test later, never recomputed on them."""
+    """Compute token counts and a rare-token set from the training
+    corpus. The rare-token set is derived from training data only (to
+    avoid leakage) and later applied unchanged to val/test.
+
+    Parameters
+    ----------
+    queries : list (required)
+        The training query strings.
+    min_count_for_non_rare : int, optional (default 2)
+        Upper bound on the rare-count threshold.
+    rare_percentile : float, optional (default 5.0)
+        Percentile of the frequency distribution used to set the
+        threshold.
+
+    Returns
+    -------
+    tuple
+        ``(token_counts, rare_tokens)`` -- a ``Counter`` and a ``set``.
+        Both are empty when the corpus has no tokens.
+
+    Example
+    -------
+    >>> counts, rare = build_token_stats_from_train(["SELECT a FROM t", "SELECT b FROM t"])
+    >>> "a" in rare
+    True
+    """
     import numpy as np
 
     all_tokens = []
@@ -459,11 +545,35 @@ def build_token_stats_from_train(queries: list, min_count_for_non_rare: int = 2,
 
 
 # ============================================================
-# The main per-query feature function -- same 27 outputs as the
-# thesis, built on our hardened parser + the new AST helper above.
+# The main per-query feature function -- 27 outputs, built on the
+# hardened parser plus the AST helper above.
 # ============================================================
 
 def compute_static_features_for_query(query, rare_tokens: set, token_counts: Counter = None) -> dict:
+    """Compute the fixed 27-key static feature vector for one query.
+
+    Parameters
+    ----------
+    query : any (required)
+        The query text (coerced to ``str``; ``None`` becomes ``""``).
+    rare_tokens : set (required)
+        The rare-token set from ``build_token_stats_from_train``, used
+        for ``f_rare_token_ratio``.
+    token_counts : collections.Counter, optional (default None)
+        Accepted for signature compatibility; not used in the current
+        computation.
+
+    Returns
+    -------
+    dict
+        The 27 ``f_*`` feature names (see ``STATIC_FEATURE_COLS``) mapped
+        to float values.
+
+    Example
+    -------
+    >>> compute_static_features_for_query("1' OR SLEEP(5)--", rare_tokens=set())["f_risky_function_count"]
+    1.0
+    """
     q_str = str(query or "")
 
     parsed = parse_query(q_str)

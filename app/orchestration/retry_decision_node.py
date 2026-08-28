@@ -1,22 +1,16 @@
 """
-retry_decision_node — the genuinely agentic piece of this whole system.
-
-Logic, in order:
-  1. Try the deterministic fast path (retry_routing.route_retry_decision())
-     first. If it resolves the case, use that decision directly -- ZERO
-     LLM calls for mechanically-clear situations.
-  2. Only when the fast path returns handled=False does a real Claude
-     call happen -- with the full context bundle.
-
-Reads from State: question, sql, role, policy_verdict, retry_count,
-  retry_history, explanation
-Writes to State: retry_decision, retry_count (+1), retry_history (+ this attempt)
-
-retry_history entries now also capture "explanation" (Claude's own
-stated reason for this attempt's SQL, or lack of it). Found missing via
-real testing: abandoned_node's final message could only report the
-generic "hit the retry cap" mechanism, not WHY, because nothing had
-ever preserved Claude's own explanation anywhere.
+The retry-decision graph node: it decides what happens to a flagged (or
+SQL-less) query -- retry, escalate to a human, or abandon. It first
+tries the deterministic fast path in retry_routing.route_retry_decision;
+only when that returns ``handled=False`` does it make a real Claude
+call, presenting the full context (question, SQL, guardrail reasons and
+scores, classifier assessment, and prior attempts) and letting the
+model pick one of three tools. It reads ``question``, ``sql``, ``role``,
+``policy_verdict``, ``classifier_result``, ``retry_count``,
+``retry_history`` and ``explanation`` from State, and writes
+``retry_decision``, an incremented ``retry_count``, and a new
+``retry_history`` entry (which also records the generator's own
+explanation for the attempt).
 """
 
 import sys
@@ -67,6 +61,27 @@ toward escalate or abandon, not another retry.
 
 
 def _format_context(state: dict) -> str:
+    """Render the current situation into the plain-text block sent to the
+    retry-decision agent as its user message.
+
+    Parameters
+    ----------
+    state : dict (required)
+        The current graph State. Reads ``question``, ``role``, ``sql``,
+        ``policy_verdict``, ``classifier_result`` and ``retry_history``.
+
+    Returns
+    -------
+    str
+        A formatted multi-line context string: the question, the SQL,
+        the guardrail verdict with reasons and scores, the classifier
+        assessment, and a summary of each prior attempt.
+
+    Example
+    -------
+    >>> _format_context(state)
+    'Question: Show me FICO scores for customer 5.\\nRole: loan_officer\\n...'
+    """
     policy_verdict = state["policy_verdict"]
     lines = [
         f"Question: {state['question']}",
@@ -80,10 +95,9 @@ def _format_context(state: dict) -> str:
         for reason in policy_verdict["reasons"]:
             lines.append(f"  - {reason}")
     else:
-        # New, real case since Task 5: verdict can be "allow" (zero
-        # rule-based reasons) while STILL reaching this agent, because
-        # the classifier flagged it independently -- an empty list here
-        # is not a bug, it means the rule-based layer found nothing.
+        # An empty reasons list here is expected when the verdict is
+        # "allow" but the query still reached this agent because the
+        # classifier flagged it independently.
         lines.append("  (none -- the rule-based guardrail found no concerns; see classifier assessment below)")
 
     lines.append("Scores:")
@@ -122,23 +136,38 @@ def _format_context(state: dict) -> str:
 
 
 def _call_retry_decision_agent(state: dict) -> dict:
+    """Make the Claude tool call that chooses between retry, escalate,
+    and abandon when the deterministic path did not resolve the case.
+
+    Parameters
+    ----------
+    state : dict (required)
+        The current graph State, forwarded to ``_format_context``.
+
+    Returns
+    -------
+    dict
+        ``{"action": "retry"|"escalate_to_human"|"abandon", "guidance":
+        str, "reasoning": str, "source": "agent", "tool_called": str}``,
+        or an ``"agent_fallback"`` abandon decision if no tool call was
+        returned.
+
+    Example
+    -------
+    >>> _call_retry_decision_agent(state)
+    {'action': 'escalate_to_human', 'guidance': '', 'reasoning': '...', 'source': 'agent', 'tool_called': 'escalate_to_human'}
+    """
     import anthropic
     from dotenv import load_dotenv
     load_dotenv()
 
     client = anthropic.Anthropic()
 
-    # THREE distinct tools, not one tool with an enum field. The agent's
-    # decision is which tool it calls -- tool_choice={"type": "any"}
-    # forces it to call exactly one of the available tools, but
-    # deliberately does NOT tell it which. This is the actual locus of
-    # the model's judgment: tool SELECTION, the same structural pattern
-    # used by production agentic systems (e.g. a coding agent choosing
-    # between read_file/write_file/run_bash).
-    #
-    # Each tool's own "when to use this" guidance now lives in its
-    # description field, not duplicated in SYSTEM_PROMPT -- one source
-    # of truth, using the tool schema for what it's actually for.
+    # Three distinct tools rather than one tool with an enum field: the
+    # agent's decision is which tool it calls. tool_choice={"type":
+    # "any"} forces exactly one call without saying which. Each tool's
+    # "when to use this" guidance lives in its description, not
+    # duplicated in SYSTEM_PROMPT.
     tools = [
         {
             "name": "retry_query",
@@ -199,10 +228,9 @@ def _call_retry_decision_agent(state: dict) -> dict:
         },
     ]
 
-    # Maps each tool NAME back to the exact "action" string graph.py's
-    # routing already expects -- graph.py never needs to change, since
-    # this mapping absorbs the difference between "which tool the model
-    # called" and "which State value downstream routing keys off of."
+    # Maps each tool name to the "action" string graph.py's routing
+    # expects, so the routing layer is decoupled from which tool the
+    # model called.
     TOOL_TO_ACTION = {
         "retry_query": "retry",
         "escalate_to_human": "escalate_to_human",
@@ -211,33 +239,18 @@ def _call_retry_decision_agent(state: dict) -> dict:
 
     context = _format_context(state)
 
-    # Explicit print + timing + a real timeout -- added specifically
-    # after a real, reproduced silent hang here with zero console
-    # output and Ctrl+C producing no traceback (a known Windows
-    # limitation: SIGINT often can't interrupt a blocked low-level
-    # socket read inside a C extension, so the process just dies
-    # without Python getting a chance to print anything). This call
-    # previously had no timing print (unlike schema retrieval and the
-    # SQL-generation call, which both do) and no timeout at all --
-    # meaning a slow or genuinely stuck network call was completely
-    # invisible and unbounded. Both fixed: the print confirms whether
-    # this specific call is even being reached, and the timeout turns
-    # an indefinite hang into a clear, catchable error.
+    # Timing print plus an explicit timeout: the print confirms this
+    # call is being reached, and the timeout turns a stuck network call
+    # into a catchable error rather than an unbounded hang.
     import time as _time
     print("  [timing] Calling retry decision agent (real Claude API call)...")
     _agent_call_start = _time.perf_counter()
     response = client.messages.create(
         model=MODEL,
-        # Raised from 500 -- found via a real, reproduced crash
-        # (KeyError on block.input["reasoning"]) that this system prompt's
-        # own instruction to weigh BOTH policy_verdict and classifier_result
-        # together (added for Task 5) can genuinely produce longer
-        # reasoning than 500 tokens allows, truncating the tool call's
-        # JSON mid-generation before the "reasoning" field (written after
-        # "guidance" per the retry_query schema's field order) ever gets
-        # written out. 1500 gives real headroom given Query 2/3's own
-        # reasoning text was already several substantial paragraphs
-        # BEFORE this system prompt change added more to reason about.
+        # 1500 gives headroom for the reasoning field: weighing both the
+        # policy verdict and the classifier result can produce several
+        # paragraphs, and a lower cap risks truncating the tool call's
+        # JSON before the "reasoning" field is written.
         max_tokens=1500,
         system=SYSTEM_PROMPT,
         tools=tools,
@@ -247,27 +260,20 @@ def _call_retry_decision_agent(state: dict) -> dict:
     )
     print(f"  [timing] Retry decision agent call completed: {_time.perf_counter() - _agent_call_start:.2f}s")
     if response.stop_reason == "max_tokens":
-        # Explicit check, not just inferred from a crash -- Anthropic's
-        # API tells us directly when this happens; surfacing it as a
-        # clear warning turns "silent truncation, then a confusing
-        # downstream crash" into "a diagnosable, visible event," even if
-        # the raised max_tokens above means it's now rare.
+        # Surface a truncated response explicitly rather than letting it
+        # cause a confusing downstream failure.
         print("  !!! WARNING: response was truncated at max_tokens -- the tool call's JSON may be incomplete.")
 
     for block in response.content:
         if block.type == "tool_use":
-            # block.name IS the agent's decision -- which tool it chose
-            # to call. Everything else here is just reading that
-            # tool's own parameters and mapping back to our State's
-            # expected shape.
+            # block.name is the agent's decision -- which tool it chose.
+            # The rest reads that tool's parameters and maps them to
+            # State's expected shape.
             action = TOOL_TO_ACTION[block.name]
             guidance = block.input.get("guidance", "")  # only retry_query has this
-            # Defensive .get() with a fallback, not direct indexing --
-            # found necessary via the SAME real crash: "reasoning" is
-            # schema-required, but a truncated response can still omit
-            # it. Missing reasoning should never crash the whole graph
-            # over one optional-in-practice field -- it should be
-            # visible and handled, not fatal.
+            # .get() with a fallback: "reasoning" is schema-required but
+            # a truncated response can still omit it, and a missing
+            # reasoning field should be handled, not fatal.
             reasoning = block.input.get(
                 "reasoning",
                 "(Agent's reasoning field was missing from its response -- possibly a truncated call. "
@@ -285,9 +291,30 @@ def _call_retry_decision_agent(state: dict) -> dict:
 
 
 def retry_decision_node(state: dict) -> dict:
+    """Decide the next step for the current query and append the attempt
+    to the retry history.
+
+    Parameters
+    ----------
+    state : dict (required)
+        The current graph State. Reads ``policy_verdict``,
+        ``retry_count``, ``classifier_result``, ``sql`` and
+        ``explanation``.
+
+    Returns
+    -------
+    dict
+        A State update ``{"retry_decision": {...}, "retry_count":
+        retry_count + 1, "retry_history": [... , new_entry]}``.
+
+    Example
+    -------
+    >>> retry_decision_node(state)
+    {'retry_decision': {'action': 'retry', ...}, 'retry_count': 1, 'retry_history': [{...}]}
+    """
     policy_verdict = state["policy_verdict"]
     retry_count = state["retry_count"]
-    classifier_result = state.get("classifier_result")  # may be None -- e.g. Rule E's "no SQL generated" path never reaches the classifier at all
+    classifier_result = state.get("classifier_result")  # None when the classifier was never reached (e.g. rule E)
 
     routing_result = route_retry_decision(policy_verdict, retry_count, classifier_result)
 

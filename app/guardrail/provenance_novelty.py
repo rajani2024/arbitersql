@@ -1,22 +1,17 @@
 """
-Provenance novelty detector.
+Provenance-novelty detector: it measures how different the current
+query's data-category footprint is from a user's historical access
+pattern, producing a continuous novelty score in [0, 1]. This is a
+behavioral signal about whether an access departs from how a specific
+person normally behaves, independent of whether the access is permitted
+(which is the role policy's job). A frequency gate suppresses the score
+to zero when every tag the query touches is already well established in
+the user's history, so a legitimate but minority part of someone's job
+does not read as novel.
 
-Ported from the thesis's compute_provenance_novelty(): measures how
-different the CURRENT query's data-category footprint is from this
-user's historical access pattern. A teller who has only ever touched
-`financial`-tagged tables suddenly touching `credit_bureau` data is a
-real behavioral signal -- not about whether the access is technically
-permitted (that's the role policy's job), but whether it's a departure
-from how this specific person normally behaves.
-
-Genuinely probabilistic, unlike plausibility/schema_integrity -- there's
-no ground truth "correct" answer for a single query, only a degree of
-deviation from a baseline. Continuous score is the right shape here,
-consistent with the deterministic-vs-probabilistic distinction
-established earlier in this project.
-
-Structured as pure computation (testable without Redis) + a thin
-Redis-connected wrapper, so the actual math can be verified in isolation.
+The module is split into pure functions (cosine similarity, the scoring
+core) that need no Redis and can be tested in isolation, and thin
+Redis-connected wrappers that read and update the stored tag vector.
 """
 
 import math
@@ -34,7 +29,24 @@ FREQUENCY_GATE_MIN_COUNT = get_threshold(
 
 
 def compute_query_tag_vector(tables: list[str]) -> dict:
-    """Tag-count vector for the CURRENT query, derived from tables touched."""
+    """Build the tag-count vector for a query from the tables it touches.
+
+    Parameters
+    ----------
+    tables : list[str] (required)
+        Table names the query references.
+
+    Returns
+    -------
+    dict
+        Maps tag name to the number of touched tables carrying it; empty
+        when no table carries a known tag.
+
+    Example
+    -------
+    >>> compute_query_tag_vector(["customers", "loans"])
+    {'pii': 1, 'financial': 2}
+    """
     vector = {}
     for t in tables:
         for tag in get_table_tags(t):
@@ -43,8 +55,27 @@ def compute_query_tag_vector(tables: list[str]) -> dict:
 
 
 def cosine_similarity(vec_a: dict, vec_b: dict) -> float:
-    """Cosine similarity between two sparse tag-count vectors, in [0, 1]
-    (tag counts are always non-negative, so this can't go negative)."""
+    """Compute cosine similarity between two sparse tag-count vectors.
+
+    Parameters
+    ----------
+    vec_a : dict (required)
+        A tag-count vector.
+    vec_b : dict (required)
+        A tag-count vector.
+
+    Returns
+    -------
+    float
+        Similarity in [0, 1] (tag counts are non-negative, so it never
+        goes negative); ``0.0`` if either vector is empty or has zero
+        norm.
+
+    Example
+    -------
+    >>> cosine_similarity({"financial": 2}, {"financial": 4, "pii": 2})
+    0.894...
+    """
     if not vec_a or not vec_b:
         return 0.0
     all_tags = set(vec_a) | set(vec_b)
@@ -58,42 +89,42 @@ def cosine_similarity(vec_a: dict, vec_b: dict) -> float:
 
 def compute_provenance_novelty_from_vectors(query_vector: dict, historical_vector: dict,
                                              grace_period_status: dict = None) -> dict:
-    """Pure core logic -- no Redis, directly testable.
+    """Score novelty from a query tag vector and a historical tag vector,
+    with no Redis dependency.
 
-    Applies a frequency gate on top of cosine similarity: if every tag
-    touched by the current query has at least FREQUENCY_GATE_MIN_COUNT
-    real historical occurrences, treat the pattern as established and
-    return zero novelty -- regardless of what fraction of the user's
-    OVERALL activity that tag represents. Without this, cosine similarity
-    on a cumulative vector penalizes any tag that's a minority of a
-    user's mix even when it's a completely legitimate, frequent part of
-    their job (found via real testing: a loan officer's genuine,
-    78-occurrence credit_bureau history still scored 0.613 novelty
-    purely because financial dominated their overall mix at a higher
-    count). If any query tag falls short of the gate, cosine similarity
-    still governs -- it remains the right tool for combinations that
-    aren't clearly established.
-    Also handles the case that caused a real production bug: an EMPTY
-    query_vector (the query touched zero known tables -- e.g. because
-    SQL generation returned nothing at all). cosine_similarity()'s own
-    guard (`if not vec_a...: return 0.0`) doesn't distinguish "nothing to
-    compare" from "compared and found zero overlap" -- both produce an
-    empty-dict short-circuit to 0.0 similarity, which this function then
-    turns into 1.0 (MAXIMUM) novelty. That's wrong: "there's no query to
-    judge" is not evidence of suspicious behavior, and must never be
-    treated as if it were. Checked explicitly, first, below -- not left
-    to fall through to cosine_similarity's unrelated guard clause.
+    A frequency gate is applied on top of cosine similarity: when every
+    tag the query touches already has at least ``FREQUENCY_GATE_MIN_COUNT``
+    historical occurrences, the pattern counts as established and novelty
+    is zero, regardless of what fraction of the user's overall activity
+    that tag represents. Otherwise cosine similarity governs. An empty
+    ``query_vector`` (no known tables touched) returns zero novelty with
+    ``insufficient_data``: there is no query to judge, which is not
+    evidence of suspicious behavior.
 
-    grace_period_status: the dict returned by
-    new_user_grace_period.is_within_new_user_grace_period() (or its pure
-    compute_grace_period_status()), or None if the caller didn't check
-    (backward-compatible -- defaults to the ORIGINAL cautious behavior,
-    maximum novelty, exactly as before this was added). When provided
-    AND the user is within their grace period, a genuinely cold-start
-    user (zero history at all) gets LENIENT (0.0) scoring instead of
-    maximum -- distinguishing "brand-new, legitimately-authenticated
-    hire's very first query" from "an old account mysteriously has no
-    history," which stays cautious (1.0) even with this check in place.
+    Parameters
+    ----------
+    query_vector : dict (required)
+        Tag-count vector for the current query.
+    historical_vector : dict (required)
+        The user's cumulative historical tag-count vector; empty for a
+        cold-start user.
+    grace_period_status : dict, optional (default None)
+        The dict from ``new_user_grace_period.is_within_new_user_grace_period``.
+        When omitted, a cold-start user scores the cautious maximum
+        (1.0); when provided and the user is within their grace period, a
+        cold-start user scores a lenient 0.0 instead.
+
+    Returns
+    -------
+    dict
+        ``{"novelty_score": float, "cold_start": bool, "frequency_gated":
+        bool, "insufficient_data": bool}``, plus
+        ``"grace_period_applied"`` on the cold-start paths.
+
+    Example
+    -------
+    >>> compute_provenance_novelty_from_vectors({"hr": 5}, {"financial": 10, "pii": 5})
+    {'novelty_score': 1.0, 'cold_start': False, 'frequency_gated': False, 'insufficient_data': False}
     """
     if not query_vector:
         return {"novelty_score": 0.0, "cold_start": False, "frequency_gated": False, "insufficient_data": True}
@@ -120,14 +151,32 @@ def compute_provenance_novelty_from_vectors(query_vector: dict, historical_vecto
 
 
 def compute_provenance_novelty(user_id: str, tables: list[str]) -> dict:
-    """Redis-connected wrapper. Does NOT update history as a side effect --
-    call record_query_for_provenance() separately, after a query is
-    actually approved, to keep scoring pure/side-effect-free.
+    """Redis-connected entry point: read the user's historical tag vector
+    and score the current query's novelty against it.
 
-    Checks the new-user grace period ONLY when historical_vector is
-    empty (cold start) -- the grace-period DB lookup is skipped entirely
-    for the common case of a user with real history, avoiding an
-    unnecessary MySQL round-trip on every single query."""
+    Scoring is side-effect free; call ``record_query_for_provenance``
+    separately after a query is approved. The new-user grace-period
+    lookup is performed only on a cold start, so a user with real history
+    incurs no extra MySQL round-trip.
+
+    Parameters
+    ----------
+    user_id : str (required)
+        The requester's identifier.
+    tables : list[str] (required)
+        Tables the current query touches.
+
+    Returns
+    -------
+    dict
+        The ``compute_provenance_novelty_from_vectors`` result plus
+        ``"query_tags"`` and ``"historical_tags"``.
+
+    Example
+    -------
+    >>> compute_provenance_novelty("teller_demo_1", ["credit_profile"])
+    {'novelty_score': 1.0, 'cold_start': False, ..., 'query_tags': {'credit_bureau': 1}, 'historical_tags': {'financial': 40}}
+    """
     from session_store import get_tag_vector
 
     query_vector = compute_query_tag_vector(tables)
@@ -145,8 +194,26 @@ def compute_provenance_novelty(user_id: str, tables: list[str]) -> dict:
 
 
 def record_query_for_provenance(user_id: str, tables: list[str]):
-    """Call AFTER a query is approved -- updates the user's running tag
-    vector so future novelty calculations reflect this query too."""
+    """Fold an approved query into a user's running tag vector so future
+    novelty scores account for it.
+
+    Parameters
+    ----------
+    user_id : str (required)
+        The requester's identifier.
+    tables : list[str] (required)
+        Tables the approved query touched.
+
+    Returns
+    -------
+    None
+        Updates the user's stored tag vector; a no-op when the query
+        touched no tagged tables.
+
+    Example
+    -------
+    >>> record_query_for_provenance("teller_demo_1", ["loans"])
+    """
     from session_store import update_tag_vector
 
     query_vector = compute_query_tag_vector(tables)

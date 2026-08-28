@@ -1,28 +1,17 @@
 """
-Schema retriever — given a natural-language question, returns the tables
-likely needed to answer it.
-
-This is a PRE-FILTER only, and deliberately does NOT call an LLM. Earlier
-versions of this file added an LLM "judge" step to decide final relevance
--- that turned out to be redundant, once we thought it through properly:
-the SQL Generation Agent (next component) already has to read whatever
-candidate tables we give it and decide which ones it actually needs
-while composing the query. Having a separate LLM call make that same
-"which tables are relevant" judgment beforehand duplicates work for no
-accuracy gain -- it's just an extra paid API call doing something the
-next step does anyway, for free, in a single pass.
-
-So the actual design is simple: embedding similarity + FK expansion,
-tuned (via scripts/evaluate_schema_retrieval.py) to prioritize RECALL
-(never eliminate a table the agent will need) over precision (a few
-extra harmless candidate tables cost nothing, since the SQL generation
-agent will naturally ignore what it doesn't need).
-
-At schemas small enough to fit entirely in a prompt (ours included),
-this pre-filter barely matters -- you could skip it and just send the
-full schema every time. It starts earning its keep once a schema is too
-large to include in full, which is the scale this is built to scale
-toward, not a requirement of it.
+Schema retriever: given a natural-language question, it returns the set
+of tables likely to be needed to answer it, so that only the relevant
+part of the schema is passed to the SQL generation step. It is a
+pre-filter only and does not call an LLM; final table-relevance
+decisions are left to the SQL Generation Agent, which must read the
+candidate tables anyway while composing the query. The mechanism is
+embedding similarity against a Chroma index plus foreign-key expansion,
+tuned (via scripts/evaluate_schema_retrieval.py) to favor recall over
+precision: extra candidate tables are harmless because the generator
+ignores what it does not use, whereas a dropped table is not
+recoverable. For a schema small enough to fit entirely in a prompt this
+step is close to a no-op; it exists to let the system scale to schemas
+too large to include in full.
 """
 
 import os
@@ -49,6 +38,19 @@ _collection = None
 import time
 
 def _get_model():
+    """Return the shared SentenceTransformer embedding model, loading it
+    on first use and caching it in a module global.
+
+    Returns
+    -------
+    SentenceTransformer
+        The loaded ``all-MiniLM-L6-v2`` model.
+
+    Example
+    -------
+    >>> _get_model().encode(["late loan payments"]).shape
+    (1, 384)
+    """
     global _model
     if _model is None:
         start = time.perf_counter()
@@ -58,6 +60,19 @@ def _get_model():
 
 
 def _get_collection():
+    """Return the shared Chroma collection holding the table embeddings,
+    connecting to the persistent store on first use and caching it.
+
+    Returns
+    -------
+    chromadb.Collection
+        The ``schema_tables`` collection from the on-disk vector store.
+
+    Example
+    -------
+    >>> _get_collection().count()
+    16
+    """
     global _collection
     if _collection is None:
         start = time.perf_counter()
@@ -68,7 +83,26 @@ def _get_collection():
 
 
 def get_candidate_tables(question: str) -> list[dict]:
-    """Rank ALL tables by embedding similarity to the question."""
+    """Rank every table in the schema index by embedding distance to the
+    question, closest first.
+
+    Parameters
+    ----------
+    question : str (required)
+        The natural-language question to match tables against.
+
+    Returns
+    -------
+    list[dict]
+        One dict per table, sorted by ascending ``distance``, each with
+        ``table`` (name), ``document`` (the indexed schema description)
+        and ``distance`` (embedding distance to the question).
+
+    Example
+    -------
+    >>> get_candidate_tables("Which employees are auditors?")[0]
+    {'table': 'bank_employees', 'document': 'Table bank_employees ...', 'distance': 0.41}
+    """
     model = _get_model()
     collection = _get_collection()
 
@@ -88,8 +122,30 @@ def get_candidate_tables(question: str) -> list[dict]:
 
 
 def retrieve_relevant_tables(question: str, threshold: float = RELATIVE_DISTANCE_THRESHOLD) -> list[dict]:
-    """Pre-filter: embedding threshold + FK expansion. No LLM call.
-    The SQL Generation Agent makes the final relevance call itself.
+    """Select the candidate tables for a question by keeping those within
+    a relative embedding-distance band of the best match, then expanding
+    the set along foreign-key relationships.
+
+    Parameters
+    ----------
+    question : str (required)
+        The natural-language question.
+    threshold : float, optional (default RELATIVE_DISTANCE_THRESHOLD)
+        Multiplier on the best (smallest) distance; a table is kept when
+        its distance is at most ``best_distance * threshold``. Larger
+        values keep more tables.
+
+    Returns
+    -------
+    list[dict]
+        One dict per selected table, each with ``table`` (name) and
+        ``document`` (the indexed schema description). Order follows the
+        foreign-key expansion.
+
+    Example
+    -------
+    >>> retrieve_relevant_tables("average loan amount for customers in California")
+    [{'table': 'loans', 'document': '...'}, {'table': 'customers', 'document': '...'}]
     """
     start = time.perf_counter()
     candidates = get_candidate_tables(question)

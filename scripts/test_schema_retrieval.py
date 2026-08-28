@@ -1,13 +1,10 @@
 """
 Regression tests for schema_retriever.retrieve_relevant_tables(), using
-whatever relative_distance_threshold is currently in
-config/guardrail_thresholds.json (not a hardcoded value here -- this
-test is meant to keep passing as the config evolves from real data).
-
-Data-driven, same format as test_schema_integrity_deviation_score.py:
-each case prints its actual question, actual retrieved tables, and a
-PASS/FAIL verdict -- directly inspectable, not hidden behind function
-names.
+whatever ``relative_distance_threshold`` is currently in
+config/guardrail_thresholds.json. Each data-record case asserts that a
+set of required tables is retrieved and a set of forbidden tables is
+not, and prints the question, the retrieved tables, and a PASS/FAIL
+verdict. Exits non-zero if any case fails.
 
 Usage:
     python scripts/test_schema_retrieval.py
@@ -61,6 +58,18 @@ TEST_CASES = [
 
 
 def main():
+    """Run every retrieval case and exit with the failure count.
+
+    Returns
+    -------
+    None
+        Prints each case's record and verdict, then calls ``sys.exit``
+        (1 if any failure, else 0).
+
+    Example
+    -------
+    >>> main()  # run as a script
+    """
     passed, failed = 0, 0
 
     for case in TEST_CASES:

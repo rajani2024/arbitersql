@@ -1,16 +1,11 @@
 """
-Calibrates the EXPLAIN-based cost gate's thresholds using REAL query_cost
-values from the exact queries already profiled in Part 3 of this
-project's engineering notes -- not a guessed number.
-
-Q1 (state-filtered join, ~14-17s real execution time), Q3 (late-loans
-aggregate, ~26-32s, full 9.6M-row scan), Q4 (high-DTI count, 5.8s before
-an index / 0.16s after) all have KNOWN real-world execution behavior
-already documented. Running EXPLAIN against them (and against a few
-clearly-cheap queries as the "definitely fine" baseline) gives real
-query_cost numbers to anchor the moderate/catastrophic thresholds
-against, the same evidence-based discipline used for every other
-threshold in this project.
+Runs EXPLAIN against a fixed set of calibration queries and prints
+their real ``query_cost`` values and plan flags, so the cost gate's
+thresholds can be anchored to evidence rather than guessed. The query
+set spans per-table baselines, a 1-to-4-table join spectrum, aggregates
+at different group-by cardinality, filesort and LIMIT variants, several
+previously profiled real-world queries, and one deliberately
+catastrophic unfiltered cross-join as the upper anchor.
 
 Usage:
     python scripts/calibrate_cost_thresholds.py
@@ -118,6 +113,18 @@ CALIBRATION_QUERIES = [
 
 
 def main():
+    """Run EXPLAIN for every calibration query and print its cost and
+    plan flags.
+
+    Returns
+    -------
+    None
+        Writes the per-query results to stdout.
+
+    Example
+    -------
+    >>> main()  # run as a script
+    """
     print(f"Running EXPLAIN against {len(CALIBRATION_QUERIES)} calibration queries...\n")
     for label, sql, role in CALIBRATION_QUERIES:
         result = explain_query(sql, role)

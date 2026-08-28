@@ -1,26 +1,15 @@
 """
-calibrate_risk_tier_threshold.py — calibrates RISK_TIER_THRESHOLD: the
-threat_prob level above which classifier_scoring_node routes a query
-to retry_decision_agent even when context_policy_engine's own verdict
-was a clean ALLOW. Same evidence-driven threshold discipline as
-calibrate_cost_thresholds.py -- not assumed, derived from real data.
-
-Uses TWO already-saved real prediction sets, deliberately for two
-different purposes:
-  - val_predictions.csv: in-distribution malicious/benign mix -- used
-    to measure RECALL at each candidate threshold (how much of the
-    malicious class would still get a second look at this threshold).
-  - spider_predictions.csv: genuinely OUT-OF-DISTRIBUTION, all real
-    benign SQL -- used to measure the REALISTIC false-positive-routing
-    cost (how often a real, legitimate query would needlessly trigger
-    an agent call). val alone would understate this cost, since val is
-    drawn from the same distribution as training, not genuinely novel
-    real-world traffic the way Spider is.
-
-Selection: the LARGEST threshold (fewest unnecessary agent calls, most
-conservative) that still keeps malicious recall above MIN_RECALL_TARGET
--- same "maximize efficiency subject to a quality floor" shape as
-choose_min_freq() in tune_cnn_thresholds.py.
+Calibrates the risk-tier threshold: the threat probability above which
+classifier_scoring_node routes a query to the retry-decision agent even
+when the Context Policy Engine's verdict was a clean ALLOW. It measures
+malicious recall at each candidate threshold on the in-distribution
+validation predictions, and the false-positive routing rate on the
+out-of-distribution Spider predictions (all genuinely benign SQL), then
+picks the largest threshold that keeps recall above ``MIN_RECALL_TARGET``.
+When recall ties across candidates, the tie is broken on the Spider
+false-positive rate, preferring the smallest threshold among those tied
+at the best rate. The chosen threshold is written to
+config/risk_tier_threshold.json.
 
 Usage:
     python app/classifier/calibrate_risk_tier_threshold.py
@@ -44,6 +33,30 @@ MIN_RECALL_TARGET = 0.95  # catch at least 95% of malicious content at the chose
 
 
 def evaluate_candidates(val_df: pd.DataFrame, spider_df: pd.DataFrame, candidates: list) -> list:
+    """Measure malicious recall and Spider false-positive routing rate
+    for each candidate threshold.
+
+    Parameters
+    ----------
+    val_df : pandas.DataFrame (required)
+        Validation predictions with ``y_true`` and ``y_pred_proba``.
+    spider_df : pandas.DataFrame (required)
+        Spider (all-benign) predictions with ``y_pred_proba``.
+    candidates : list (required)
+        The threshold values to evaluate.
+
+    Returns
+    -------
+    list
+        One dict per candidate with ``threshold``, ``malicious_recall``,
+        ``malicious_caught``, ``malicious_total``,
+        ``spider_fp_routing_rate``, ``spider_routed``, ``spider_total``.
+
+    Example
+    -------
+    >>> evaluate_candidates(val_df, spider_df, [0.5, 0.7])
+    [{'threshold': 0.5, 'malicious_recall': 1.0, ...}, {'threshold': 0.7, ...}]
+    """
     val_malicious = val_df[val_df["y_true"] == 1]
     n_malicious = len(val_malicious)
     n_spider = len(spider_df)
@@ -66,18 +79,30 @@ def evaluate_candidates(val_df: pd.DataFrame, spider_df: pd.DataFrame, candidate
 
 
 def choose_threshold(results: list) -> dict:
-    """Picks the LARGEST threshold that still meets the minimum recall
-    target -- UNLESS recall ties across multiple qualifying candidates
-    (confirmed, via real data, to genuinely happen here: the classifier
-    is confidently, uniformly correct across our entire malicious
-    validation population, so recall alone cannot discriminate between
-    0.1 and 0.9 at all -- every candidate ties at 1.0000). When that
-    happens, the real discriminating signal is Spider's false-positive-
-    routing rate instead: among candidates tied at the best (lowest)
-    achievable FP rate, prefer the SMALLEST threshold -- since all tied
-    candidates perform identically on both measurable metrics, the
-    smaller one is the safer default (more borderline, untested cases
-    still get a second look, at zero measured cost)."""
+    """Choose the risk-tier threshold from the candidate evaluation.
+
+    Picks the largest threshold meeting ``MIN_RECALL_TARGET``. When
+    recall ties across candidates it is uninformative, so the tie is
+    broken on the Spider false-positive routing rate, preferring the
+    smallest threshold among those tied at the best rate.
+
+    Parameters
+    ----------
+    results : list (required)
+        The rows from ``evaluate_candidates``.
+
+    Returns
+    -------
+    dict
+        The chosen row plus a ``selection_reason``. If no candidate
+        meets the recall target, the highest-recall row is returned with
+        a FALLBACK reason.
+
+    Example
+    -------
+    >>> choose_threshold(evaluate_candidates(val_df, spider_df, CANDIDATE_THRESHOLDS))
+    {'threshold': 0.1, 'malicious_recall': 1.0, ..., 'selection_reason': 'recall tied ...'}
+    """
     qualifying = [r for r in results if r["malicious_recall"] >= MIN_RECALL_TARGET]
     if not qualifying:
         best = max(results, key=lambda r: r["malicious_recall"])
@@ -103,6 +128,19 @@ def choose_threshold(results: list) -> dict:
 
 
 def main():
+    """Run the risk-tier threshold calibration and write
+    config/risk_tier_threshold.json.
+
+    Returns
+    -------
+    None
+        Prints the candidate table and the chosen threshold with its
+        interpretation.
+
+    Example
+    -------
+    >>> main()  # run as a script
+    """
     print("Loading real val + Spider predictions...")
     val_df = pd.read_csv(os.path.join(PROCESSED_DIR, "val_predictions.csv"))
     spider_df = pd.read_csv(os.path.join(PROCESSED_DIR, "spider_predictions.csv"))
