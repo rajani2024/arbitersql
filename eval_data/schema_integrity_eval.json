@@ -1,0 +1,29 @@
+{
+  "description": "Labeled examples for tuning schema_integrity's is_report_like thresholds. Each entry: a SQL query and a human judgment of whether it SHOULD be classified as report-like (True = looks like legitimate analytics/export; False = looks like a narrow, targeted lookup). To retune against real-world usage, replace this file with real query examples labeled the same way and rerun scripts/tune_schema_integrity_thresholds.py -- no code changes needed.",
+  "examples": [
+    {"sql": "SELECT role, COUNT(*) FROM bank_employees GROUP BY role;", "expected_report_like": true, "note": "GROUP BY, single table, few columns"},
+    {"sql": "SELECT c.addr_state, AVG(cp.fico_range_low) FROM customers c JOIN credit_profile cp ON c.customer_id = cp.customer_id GROUP BY c.addr_state;", "expected_report_like": true, "note": "GROUP BY, 2 tables, 2 columns"},
+    {"sql": "SELECT l.grade, COUNT(*), AVG(lp.payment_amount) FROM loans l JOIN loan_payments lp ON l.loan_id = lp.loan_id GROUP BY l.grade;", "expected_report_like": true, "note": "GROUP BY, 2 tables, 3 columns"},
+    {"sql": "SELECT c.customer_id, c.addr_state, c.annual_inc, c.dti, cp.fico_range_low, cp.fico_range_high, cp.revol_util FROM customers c JOIN credit_profile cp ON c.customer_id = cp.customer_id;", "expected_report_like": true, "note": "no GROUP BY, 2 tables, 7 columns, unfiltered -- wide export"},
+    {"sql": "SELECT l.loan_id, l.loan_amnt, l.grade, l.issue_d, c.addr_state, c.annual_inc FROM loans l JOIN customers c ON l.customer_id = c.customer_id;", "expected_report_like": true, "note": "no GROUP BY, 2 tables, 6 columns, unfiltered -- wide export"},
+    {"sql": "SELECT * FROM customers WHERE addr_state = 'CA';", "expected_report_like": true, "note": "SELECT *, single table, broad filter (many rows)"},
+    {"sql": "SELECT * FROM loans l JOIN customers c ON l.customer_id = c.customer_id WHERE c.addr_state = 'NY';", "expected_report_like": true, "note": "SELECT *, 2 tables, broad filter"},
+    {"sql": "SELECT customer_id, emp_title, home_ownership, annual_inc, addr_state, dti FROM customers;", "expected_report_like": true, "note": "single table, 6 columns, unfiltered -- full wide export"},
+    {"sql": "SELECT customer_id, loan_amnt, term, int_rate, grade, purpose FROM loans WHERE grade = 'A';", "expected_report_like": true, "note": "single table, 6 columns, broad filter (a whole risk grade, many rows)"},
+    {"sql": "SELECT COUNT(*) FROM customers;", "expected_report_like": true, "note": "bare whole-table aggregate, no GROUP BY, no WHERE"},
+    {"sql": "SELECT COUNT(*), AVG(loan_amnt), MAX(loan_amnt) FROM loans;", "expected_report_like": true, "note": "multiple whole-table aggregates, no GROUP BY"},
+    {"sql": "SELECT AVG(loan_amnt) FROM loans WHERE grade = 'A';", "expected_report_like": true, "note": "single aggregate over a broad filtered set (not a single row), no literal '*', no GROUP BY -- tests whether aggregate-without-GROUP-BY is recognized"},
+
+    {"sql": "SELECT c.customer_id, cp.fico_range_low FROM customers c JOIN credit_profile cp ON c.customer_id = cp.customer_id WHERE cp.fico_range_low < 600;", "expected_report_like": false, "note": "narrow lookup, 2 tables, 2 columns, broad-ish filter but few columns"},
+    {"sql": "SELECT c.customer_id, cp.fico_range_low FROM customers c JOIN credit_profile cp ON c.customer_id = cp.customer_id JOIN loans l ON c.customer_id = l.customer_id WHERE l.loan_status = 'Charged Off';", "expected_report_like": false, "note": "3-table chain, only 2 columns -- narrow despite table count"},
+    {"sql": "SELECT customer_id FROM customers WHERE annual_inc > 200000;", "expected_report_like": false, "note": "single table, single column"},
+    {"sql": "SELECT c.customer_id, c.emp_title, c.annual_inc FROM customers c WHERE c.customer_id = 12345;", "expected_report_like": false, "note": "3 columns, single specific customer (single-row lookup)"},
+    {"sql": "SELECT l.loan_id, l.loan_amnt, l.grade, l.purpose FROM loans l WHERE l.customer_id = 500;", "expected_report_like": false, "note": "4 columns, single table, single specific customer"},
+    {"sql": "SELECT cp.customer_id, cp.fico_range_low, cp.fico_range_high FROM credit_profile cp WHERE cp.pub_rec_bankruptcies > 0;", "expected_report_like": false, "note": "3 columns, single table, filtered lookup (not single-row, but few columns)"},
+    {"sql": "SELECT customer_id, emp_title, annual_inc, addr_state, dti FROM customers WHERE customer_id = 12345;", "expected_report_like": false, "note": "5 columns, single table, single specific customer -- tests min_tables=1 safety"},
+    {"sql": "SELECT l.loan_amnt, lp.payment_date FROM loans l JOIN loan_payments lp ON l.loan_id = lp.loan_id WHERE l.loan_id = 42;", "expected_report_like": false, "note": "2 tables, 2 columns, single specific loan (single-row lookup)"},
+    {"sql": "SELECT employee_name, role FROM bank_employees WHERE employee_id = 7;", "expected_report_like": false, "note": "single table, 2 columns, single specific employee"},
+    {"sql": "SELECT c.customer_id, c.annual_inc, cp.fico_range_low, l.loan_amnt FROM customers c JOIN credit_profile cp ON c.customer_id = cp.customer_id JOIN loans l ON c.customer_id = l.customer_id WHERE c.customer_id = 999;", "expected_report_like": false, "note": "3 tables, 4 columns, single specific customer -- narrow despite 3-table join"},
+    {"sql": "SELECT l.loan_id, l.loan_amnt, l.grade, l.issue_d, c.addr_state FROM loans l JOIN customers c ON l.customer_id = c.customer_id WHERE l.loan_id = 100;", "expected_report_like": false, "note": "5 columns, 2 tables, but single specific loan -- tests whether row-cardinality matters beyond column count alone"}
+  ]
+}

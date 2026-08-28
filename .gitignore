@@ -26,3 +26,6 @@ app/models/*.pt
 
 # Logs
 *.log
+
+#Vector store - Generated Binary artifact
+vector_store/

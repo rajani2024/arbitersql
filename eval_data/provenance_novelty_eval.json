@@ -1,0 +1,19 @@
+{
+  "description": "Labeled examples for tuning provenance_novelty's frequency gate: the minimum number of historical occurrences of a tag (over the project's standard 30-day observation window, matching scripts/seed_redis_demo_data.py) required before that tag is treated as an established, regular part of a user's behavior -- rather than penalized by cosine similarity purely for being a minority of their overall activity mix. Labels reflect the judgment: roughly weekly-or-more (4+ times over 30 days) reads as a genuine regular pattern; less frequent than that is still too sparse to confidently call established, even if not literally zero. To retune: replace with real historical counts and judgments, rerun scripts/tune_provenance_novelty_threshold.py.",
+  "examples": [
+    {"tag_count": 0, "expected_established": false, "note": "never touched -- definitely novel"},
+    {"tag_count": 1, "expected_established": false, "note": "single occurrence in 30 days -- could be a one-off, not a regular pattern"},
+    {"tag_count": 2, "expected_established": false, "note": "twice in 30 days -- still infrequent"},
+    {"tag_count": 3, "expected_established": false, "note": "roughly once every 10 days -- borderline, still too sparse to call established"},
+    {"tag_count": 4, "expected_established": true, "note": "roughly weekly over 30 days -- starting to look like a genuine regular pattern"},
+    {"tag_count": 5, "expected_established": true, "note": "weekly-plus"},
+    {"tag_count": 6, "expected_established": true, "note": "more than weekly"},
+    {"tag_count": 8, "expected_established": true, "note": "roughly twice a week"},
+    {"tag_count": 10, "expected_established": true, "note": "clearly regular"},
+    {"tag_count": 15, "expected_established": true, "note": "clearly regular, several times a week"},
+    {"tag_count": 20, "expected_established": true, "note": "very regular"},
+    {"tag_count": 30, "expected_established": true, "note": "roughly daily"},
+    {"tag_count": 50, "expected_established": true, "note": "clearly core to the role"},
+    {"tag_count": 78, "expected_established": true, "note": "matches the real loan_officer_demo_1/credit_bureau count from seeded data -- the actual case that surfaced this whole issue"}
+  ]
+}

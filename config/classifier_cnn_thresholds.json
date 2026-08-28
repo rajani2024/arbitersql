@@ -1,0 +1,17 @@
+{
+  "min_freq": 6,
+  "min_freq_vocab_size": 3675,
+  "min_freq_coverage": 0.9537,
+  "min_freq_selection_reason": "largest min_freq meeting coverage>=0.95; NOTE: pruning at this level also drops these critical tokens that WERE present in the data: ['execute', 'xp_cmdshell'] -- consider a lower min_freq if recognizing these specific tokens in the CNN's own vocabulary matters to you (they're still caught independently by static_features.py either way); separately, these critical tokens never appear in the training data at ANY min_freq, so no min_freq choice can include them: ['unhex']",
+  "max_seq_len": 124,
+  "token_count_percentiles": {
+    "p50": 26.0,
+    "p75": 48.0,
+    "p90": 91.0,
+    "p95": 124.0,
+    "p99": 222.0,
+    "max": 462.0,
+    "mean": 41.4017927400869
+  },
+  "derived_from_train_rows": 29229
+}

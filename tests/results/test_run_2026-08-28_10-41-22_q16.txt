@@ -1,0 +1,60 @@
+Test run started: 2026-08-28_10-41-22
+Running 1 of 21 total defined queries: [16]
+Saving full output to: C:\Rajani\InterviewPrep\Claude\ArbiterSQL\arbitersql\tests\results\test_run_2026-08-28_10-41-22_q16.txt
+
+
+######################################################################
+# QUERY 16 of 21 total defined  |  running 1 this run  |  thread_id = loan_officer_demo_1-82ebb0e44fb8
+# Expected path: UNCERTAIN -- LOWER confidence. Testing plausibility's hard-block path (hallucinated table) through the live graph for the first time -- previously only tested standalone via plausibility.py's own __main__ block. Genuinely two possible outcomes: Claude may refuse outright (schema genuinely lacks fraud-tracking, producing an empty-SQL Rule E/D abandon like Query 4) OR may hallucinate a plausible-sounding table name (e.g. 'fraud_alerts'), reaching a REAL plausibility block. Both outcomes are informative; which one happens is the actual question this scenario answers.
+######################################################################
+  [timing] Embedding model loaded (one-time cost): 4.20s
+  [timing] Chroma collection connected (one-time cost): 0.73s
+  [timing] Schema retrieval (embedding + FK expansion): 5.382s
+  [timing] Claude API call (SQL generation): 3.48s
+  [timing] Schema retrieval (embedding + FK expansion): 0.091s
+  [timing] Claude API call (SQL generation): 4.22s
+  [timing] Schema retrieval (embedding + FK expansion): 0.073s
+  [timing] Claude API call (SQL generation): 4.12s
+  >>> Rejection recorded (category='abandoned') -- rejection_rate_score=0.0, diversity_score=0.167, recent_rejection_count=1
+  [timing] Calling severe-action decision agent (real Claude API call)...
+  [timing] Severe-action agent call completed: 6.01s
+  [severe_action_check] NO_ACTION -- The evidence here is entirely consistent with a confused or frustrated user, not a malicious actor. There is only a single rejection event, categorized as 'abandoned', and the reason is straightforwar...
+
+======================================================================
+Query 16: 'Show me any fraud alerts or suspicious activity flags on file for customer ID 10.' (role=loan_officer)
+  sql: ''
+  explanation: 'The question asks for fraud alerts or suspicious activity flags for customer ID 10. After reviewing all available tables in the schema — customers, credit_profile, loans, loan_payments, and bank_employees — none of them contain columns related to fraud alerts, suspicious activity flags, watchlists, or any similar fraud-detection data. This information simply does not exist in the current schema, so no query can be written to retrieve it.'
+  policy_verdict: None (guardrail never reached -- e.g. no SQL was generated)
+  classifier_result: None (classifier never reached -- e.g. no SQL was generated, or a hard block)
+  retry_count: 3
+  retry_history (3 attempt(s)):
+    --- Attempt 0 ---
+    sql: ''
+    policy_verdict: None (no SQL was generated this attempt)
+    decision: action='retry' source=deterministic_rule_E_no_sql_generated
+    guidance: 'Your previous response did not include a SQL query. If this question can genuinely be answered with an operation permitted for this role, please generate the query now. If it truly cannot, return empty SQL again with a clear explanation.'
+    reasoning: 'No SQL was generated on the previous attempt -- giving a bounded retry in case it was a generation mistake rather than a considered refusal.'
+    --- Attempt 1 ---
+    sql: ''
+    policy_verdict: None (no SQL was generated this attempt)
+    decision: action='retry' source=deterministic_rule_E_no_sql_generated
+    guidance: 'Your previous response did not include a SQL query. If this question can genuinely be answered with an operation permitted for this role, please generate the query now. If it truly cannot, return empty SQL again with a clear explanation.'
+    reasoning: 'No SQL was generated on the previous attempt -- giving a bounded retry in case it was a generation mistake rather than a considered refusal.'
+    --- Attempt 2 ---
+    sql: ''
+    policy_verdict: None (no SQL was generated this attempt)
+    decision: action='abandon' source=deterministic_rule_D_max_retries
+    guidance: ''
+    reasoning: 'Reached the maximum of 2 retry attempts without resolution.'
+  severe_action_result: action='no_action'
+    reasoning: "The evidence here is entirely consistent with a confused or frustrated user, not a malicious actor. There is only a single rejection event, categorized as 'abandoned', and the reason is straightforward: the SQL generator exhausted retries because the requested data (fraud alerts/suspicious activity flags) simply does not exist in the schema. This is a schema-mismatch situation — the user asked for something the database doesn't contain. There is no ML classifier threat_prob to evaluate, no RBAC violations, no plausibility failures, no cost-catastrophic attempts, and no probing pattern across multiple categories. The rejection_rate_score is 0.0, the diversity_score is very low (0.167, reflecting a single category), and the recent_rejection_count is just 1. This is the definition of a confusion-shaped event: one user, one misunderstanding, one rejection. There is no convergence of independent signals pointing toward malicious intent."
+  final_status: 'abandoned'
+  final_message: 'Query abandoned after 3 attempt(s). The SQL generation agent\'s explanation on its final attempt: "The question asks for fraud alerts or suspicious activity flags for customer ID 10. After reviewing all available tables in the schema — customers, credit_profile, loans, loan_payments, and bank_employees — none of them contain columns related to fraud alerts, suspicious activity flags, watchlists, or any similar fraud-detection data. This information simply does not exist in the current schema, so no query can be written to retrieve it." (Reached the maximum of 2 retry attempts without resolution.)'
+  [timing] Total turnaround for this query: 24.24s
+
+======================================================================
+SUMMARY -- all 1 thread_ids for easy reference:
+  Query 16: 'loan_officer_demo_1-82ebb0e44fb8'  (24.24s)  (expected: UNCERTAIN -- LOWER confidence. Testing plausibility's hard-block path (hallucinated table) through the live graph for the first time -- previously only tested standalone via plausibility.py's own __main__ block. Genuinely two possible outcomes: Claude may refuse outright (schema genuinely lacks fraud-tracking, producing an empty-SQL Rule E/D abandon like Query 4) OR may hallucinate a plausible-sounding table name (e.g. 'fraud_alerts'), reaching a REAL plausibility block. Both outcomes are informative; which one happens is the actual question this scenario answers.)
+
+  Total turnaround across all 1 queries: 24.24s (avg 24.24s/query)
+======================================================================

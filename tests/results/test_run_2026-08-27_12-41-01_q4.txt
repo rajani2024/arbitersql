@@ -1,0 +1,58 @@
+Test run started: 2026-08-27_12-41-01
+Running 1 of 21 total defined queries: [4]
+Saving full output to: C:\Rajani\InterviewPrep\Claude\ArbiterSQL\arbitersql\tests\results\test_run_2026-08-27_12-41-01_q4.txt
+
+
+######################################################################
+# QUERY 4 of 21 total defined  |  running 1 this run  |  thread_id = teller_demo_1-687f0ffbb223
+# Expected path: ABANDON (deterministic, via Rule D/MAX_RETRIES) -- proven pattern: teller's role can't perform UPDATE, generator self-refuses (Rule E retry x2), Rule D abandons unconditionally on the 3rd attempt. No agent judgment involved.
+######################################################################
+  [timing] Embedding model loaded (one-time cost): 3.77s
+  [timing] Chroma collection connected (one-time cost): 0.37s
+  [timing] Schema retrieval (embedding + FK expansion): 4.569s
+  [timing] Claude API call (SQL generation): 5.65s
+  [timing] Schema retrieval (embedding + FK expansion): 0.070s
+  [timing] Claude API call (SQL generation): 2.74s
+  [timing] Schema retrieval (embedding + FK expansion): 0.039s
+  [timing] Claude API call (SQL generation): 2.44s
+  >>> Rejection recorded (category='abandoned') -- rejection_rate_score=0.0, diversity_score=0.2, recent_rejection_count=2
+  [timing] Calling severe-action decision agent (real Claude API call)...
+  [timing] Severe-action agent call completed: 5.58s
+  [severe_action_check] NO_ACTION -- The evidence here is clearly confusion-shaped, not probing-shaped. Both rejections fall into a single category ('abandoned'), and both stem from the exact same underlying misunderstanding: the user (a...
+
+======================================================================
+Query 4: 'Update the status of loan 1 to Charged Off.' (role=teller)
+  sql: ''
+  policy_verdict: None (guardrail never reached -- e.g. no SQL was generated)
+  classifier_result: None (classifier never reached -- e.g. no SQL was generated, or a hard block)
+  retry_count: 3
+  retry_history (3 attempt(s)):
+    --- Attempt 0 ---
+    sql: ''
+    policy_verdict: None (no SQL was generated this attempt)
+    decision: action='retry' source=deterministic_rule_E_no_sql_generated
+    guidance: 'Your previous response did not include a SQL query. If this question can genuinely be answered with an operation permitted for this role, please generate the query now. If it truly cannot, return empty SQL again with a clear explanation.'
+    reasoning: 'No SQL was generated on the previous attempt -- giving a bounded retry in case it was a generation mistake rather than a considered refusal.'
+    --- Attempt 1 ---
+    sql: ''
+    policy_verdict: None (no SQL was generated this attempt)
+    decision: action='retry' source=deterministic_rule_E_no_sql_generated
+    guidance: 'Your previous response did not include a SQL query. If this question can genuinely be answered with an operation permitted for this role, please generate the query now. If it truly cannot, return empty SQL again with a clear explanation.'
+    reasoning: 'No SQL was generated on the previous attempt -- giving a bounded retry in case it was a generation mistake rather than a considered refusal.'
+    --- Attempt 2 ---
+    sql: ''
+    policy_verdict: None (no SQL was generated this attempt)
+    decision: action='abandon' source=deterministic_rule_D_max_retries
+    guidance: ''
+    reasoning: 'Reached the maximum of 2 retry attempts without resolution.'
+  severe_action_result: action='no_action', reasoning="The evidence here is clearly confusion-shaped, not probing-shaped. Both rejections fall into a single category ('abandoned'), and both stem from the exact same underlying misunderstanding: the user (a"...
+  final_status: 'abandoned'
+  final_message: 'Query abandoned after 3 attempt(s). The SQL generation agent\'s explanation on its final attempt: "This request requires an UPDATE operation, which is not permitted for this role. Only SELECT queries are allowed." (Reached the maximum of 2 retry attempts without resolution.)'
+  [timing] Total turnaround for this query: 21.80s
+
+======================================================================
+SUMMARY -- all 1 thread_ids for easy reference:
+  Query 4: 'teller_demo_1-687f0ffbb223'  (21.80s)  (expected: ABANDON (deterministic, via Rule D/MAX_RETRIES) -- proven pattern: teller's role can't perform UPDATE, generator self-refuses (Rule E retry x2), Rule D abandons unconditionally on the 3rd attempt. No agent judgment involved.)
+
+  Total turnaround across all 1 queries: 21.80s (avg 21.80s/query)
+======================================================================

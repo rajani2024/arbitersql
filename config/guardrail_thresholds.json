@@ -1,0 +1,20 @@
+{
+  "_comment": "Tunable thresholds for the guardrail and retrieval layers. Generated/overwritten by scripts/tune_*.py against labeled data in eval_data/. Do not hand-edit values here without re-running the corresponding tuning script -- edits will be silently overwritten on the next tuning run, and hand-edited values have no evidence behind them.",
+  "schema_retrieval": {
+    "relative_distance_threshold": 1.15,
+    "_tuned_from": "eval_data/schema_retrieval_eval.json (13 examples)"
+  },
+  "schema_integrity": {
+    "min_tables": 1,
+    "min_columns": 6,
+    "_tuned_from": "eval_data/schema_integrity_eval.json (23 examples)"
+  },
+  "provenance_novelty": {
+    "frequency_gate_min_count": 4,
+    "_tuned_from": "eval_data/provenance_novelty_eval.json (14 examples)"
+  },
+  "cold_start": {
+    "new_user_grace_period_hours": 24
+  }
+
+}

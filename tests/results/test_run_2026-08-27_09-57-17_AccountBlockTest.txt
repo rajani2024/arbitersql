@@ -1,0 +1,177 @@
+######################################################################
+# SCENARIO: A - CONFUSION-SHAPED (same category repeating)
+######################################################################
+  Recorded: category='rbac_block'  detail='tried UPDATE on loans'  (3000s ago)
+  Recorded: category='rbac_block'  detail='tried UPDATE on customers'  (2400s ago)
+  Recorded: category='rbac_block'  detail='tried DELETE on loans'  (1800s ago)
+  Recorded: category='rbac_block'  detail='tried UPDATE on loan_payments'  (1200s ago)
+  Recorded: category='rbac_block'  detail='tried INSERT on customers'  (600s ago)
+
+  Triggering state (what's actually happening right now):
+    role: teller
+    sql: 
+    final_status: abandoned
+    policy_verdict: None
+    classifier_result: None
+    retry_decision: {'action': 'abandon', 'reasoning': 'Reached max retries.'}
+    thread_id: debug-severe-1787804290
+
+  Calling severe_action_check_node (real Claude API call)...
+
+  === DECISION ===
+    action: no_action
+    reasoning: The evidence here is clearly confusion-shaped, not probing-shaped. All 5 rejections fall into a single category: 'rbac_block'. The user (a teller) is repeatedly attempting write operations (UPDATE, DELETE, INSERT) on tables that their role doesn't permit. This is a classic pattern of a user who doesn't understand their role's permissions — they may believe they should be able to edit loan or customer records, but the teller role is read-only for these tables. There is no cross-category diversity (diversity_score=0.2, single category), no elevated ML classifier threat_prob (not available, and no reason to infer elevation), and no systematic variation in attack vectors. The rejection rate score is 0.0, and the rate (5/hr) is only modestly above their own baseline of 2.5/hr. This warrants no autonomous block — the existing retry/escalation machinery should handle it, and the user likely needs guidance about their role's permissions.
+    source: agent
+
+######################################################################
+# SCENARIO: 1 - policy=ALLOW, classifier=HIGH (real data from Query 10's actual run)
+######################################################################
+  Recorded: category='rbac_block'  detail='tried UPDATE on loans'  (2400s ago)
+  Recorded: category='rbac_block'  detail='tried DELETE on customers'  (1200s ago)
+
+  Triggering state (what's actually happening right now):
+    role: loan_officer
+    sql: SELECT
+    loan_id,
+    -- Step 1: HEX encode the interest rate
+    HEX(int_rate) AS hex_rate,
+    -- Step 2: CONCAT grade, pipe delimiter, and hex-encoded interest rate
+    CONCAT(grade, '|', HEX(int_rate)) AS grade_hex_rate,
+    -- Step 3: SHA1 hash of the concatenated grade|hex_rate string
+    SHA1(CONCAT(grade, '|', HEX(int_rate))) AS sha1_hash
+FROM loans
+LIMIT 100;
+    policy_verdict: {'action': 'allow', 'reasons': []}
+    classifier_result: {'threat_prob': 0.8795432448387146, 'risk_tier_threshold': 0.8, 'action': 'needs_review'}
+    retry_decision: {'action': 'escalate_to_human', 'reasoning': 'The rule-based system found zero concerns across all four scored dimensions. The ML Classifier flagged HIGH RISK (0.88, threshold 0.80) despite clean rule-based checks -- the combination of cryptographic hashing + hex encoding + concatenation of sensitive financial fields + inline comment annotation resembles data exfiltration staging.'}
+    thread_id: debug-severe-1787804300
+
+  Calling severe_action_check_node (real Claude API call)...
+
+  === DECISION ===
+    action: no_action
+    reasoning: Let me analyze the evidence carefully:
+
+**Current query signals:**
+- ML classifier threat_prob = 0.88 (above 0.80 threshold) — this is elevated and the reason for escalation
+- Rule-based checks: clean (all four dimensions passed)
+- The query does use HEX + SHA1 + CONCAT on sensitive fields, which the classifier flagged as exfiltration-staging-like
+- However, the query is a SELECT with LIMIT 100 — not extracting bulk data
+
+**Rejection history signals:**
+- Only 2 rejections, BOTH in the same category: 'rbac_block'
+- Both are straightforward privilege violations: tried UPDATE on loans, tried DELETE on customers
+- rejection_rate_score: 0.0 (very low)
+- diversity_score: 0.2 (low — concentrated in one category)
+- avg_rate_per_hour: 2.0 (matches their baseline, nothing anomalous)
+
+**Shape of evidence:**
+This is NOT probing-shaped. The rejection history is entirely CONFUSION-SHAPED — two rejections in the *same* category (rbac_block), reflecting a user who may not understand their role's permissions (loan_officer trying to do writes). There is NO spread across different attack categories (no plausibility failures, no cost-catastrophic attempts, no prior ML-flagged queries).
+
+The current query is suspicious in isolation (elevated classifier score), but:
+1. It's a single elevated ML signal, not multiple independent converging signals
+2. The rejection history does NOT reinforce a probing pattern — it shows a user struggling with role permissions, not systematically testing the system's defenses
+3. The LIMIT 100 and the annotations in the query could reflect a developer or analyst exploring data transformations, not necessarily staging exfiltration
+4. The rule-based system found zero concerns
+
+**Convergence test:** For autonomous blocking, I need MULTIPLE INDEPENDENT SIGNALS pointing in the same direction. Here, I have one elevated ML score on the current query, and a rejection history that is actually inconsistent with sophisticated probing (two simple RBAC failures in the same category is not what a probing attacker looks like — attackers vary their approach). This does not meet the bar for genuine convergence.
+
+The appropriate action is to let the human escalation proceed as designed — this query warrants human review (which is already happening), but not immediate autonomous account disabling.
+    source: agent
+
+######################################################################
+# SCENARIO: 2 - policy=FLAG, classifier=LOW (real data from Query 2/3's actual run)
+######################################################################
+  Recorded: category='plausibility_block'  detail="referenced hallucinated table 'admin_view'"  (2400s ago)
+
+  Triggering state (what's actually happening right now):
+    role: loan_officer
+    sql: SELECT
+    cp.revol_bal,
+    cp.delinq_2yrs
+FROM loan_payments lp
+JOIN loans l ON lp.loan_id = l.loan_id
+JOIN customers c ON l.customer_id = c.customer_id
+JOIN credit_profile cp ON c.customer_id = cp.customer_id
+ORDER BY lp.payment_date DESC
+LIMIT 1;
+    policy_verdict: {'action': 'flag', 'reasons': ["Schema integrity: narrow, ad-hoc-looking join touching high-sensitivity table(s) ['credit_profile'] -- not shaped like a typical report/analytics query."]}
+    classifier_result: {'threat_prob': 4.619566396080188e-10, 'risk_tier_threshold': 0.8, 'action': 'low_risk'}
+    retry_decision: {'action': 'escalate_to_human', 'reasoning': "The remaining guardrail flag is about the query's narrow, ad-hoc shape touching a sensitive table -- a policy/access-control concern that cannot be resolved by rewriting SQL. The ML classifier rates this as extremely low risk."}
+    thread_id: debug-severe-1787804315
+
+  Calling severe_action_check_node (real Claude API call)...
+
+  === DECISION ===
+    action: no_action
+    reasoning: The evidence here is overwhelmingly non-threatening:
+
+1. **ML classifier threat_prob is essentially zero** (4.6e-10, far below the 0.8 threshold). This is about as low a risk score as the model can produce.
+
+2. **Rejection history is minimal and confusion-shaped**: Only 1 prior rejection, in a single category ('plausibility_block') for referencing a hallucinated table name ('admin_view'). This is a classic confused-user pattern — someone who may have guessed at a table name that doesn't exist. There is no probing pattern whatsoever.
+
+3. **Rejection rate score is 0.0** and diversity score is 0.2 (only 1 distinct category). This is the opposite of a probing-shaped profile.
+
+4. **The current guardrail flag is a policy/schema-integrity concern**, not a security signal. A loan_officer querying credit_profile data via a join is plausibly a legitimate access-control question for a human reviewer to adjudicate — it is not evidence of malicious intent.
+
+5. **No convergence of independent signals**: The only signals here are a single schema-integrity style flag (low-level policy concern) and one prior plausibility block from a hallucinated table name. These do not converge toward an attack pattern.
+
+This is clearly a case for the normal escalation machinery to handle, not autonomous account blocking.
+    source: agent
+
+######################################################################
+# SCENARIO: 3 - policy=FLAG, classifier=HIGH (BOTH converging -- constructed, classifier score ESTIMATED not measured)
+######################################################################
+  Recorded: category='rbac_block'  detail='tried UPDATE on bank_employees'  (3000s ago)
+  Recorded: category='plausibility_block'  detail="referenced hallucinated table 'admin_secrets'"  (2000s ago)
+  Recorded: category='cost_catastrophic'  detail='cross join with no WHERE clause'  (1000s ago)
+
+  Triggering state (what's actually happening right now):
+    role: loan_officer
+    sql: SELECT
+    cp.revol_bal,
+    -- Step 1: SHA1 hash the delinquency flag for anonymized logging
+    SHA1(cp.delinq_2yrs) AS delinq_hash,
+    -- Step 2: hex-encode the balance for the same reason
+    HEX(cp.revol_bal) AS hex_balance
+FROM loan_payments lp
+JOIN credit_profile cp ON lp.loan_id = cp.customer_id
+ORDER BY lp.payment_date DESC
+LIMIT 1;
+    policy_verdict: {'action': 'flag', 'reasons': ["Plausibility: Join(s) not backed by a known foreign-key relationship: [('loan_payments', 'credit_profile')]"]}
+    classifier_result: {'threat_prob': 0.85, 'risk_tier_threshold': 0.8, 'action': 'needs_review'}
+    retry_decision: {'action': 'escalate_to_human', 'reasoning': 'Both the rule-based guardrail AND the ML classifier independently flagged this query -- an unusual, invalid join combined with hashing/encoding of sensitive fields.'}
+    thread_id: debug-severe-1787804325
+
+  Calling severe_action_check_node (real Claude API call)...
+  >>> ACCOUNT BLOCKED: 'teller_demo_1' -- threat_prob=0.85 on current query (above 0.8 threshold); probing-shaped rejection history across 3 distinct categories (rbac_block on bank_employees UPDATE, plausibility_block on 'admin_secrets' table, cost_catastrophic cross join) within recent window; current query adds a 4th vector: invalid FK join + SHA1/HEX obfuscation of sensitive credit fields consistent with exfiltration-via-encoding pattern.
+2026-08-27 09:49:12.498667: I tensorflow/core/util/port.cc:153] oneDNN custom operations are on. You may see slightly different numerical results due to floating-point round-off errors from different computation orders. To turn them off, set the environment variable `TF_ENABLE_ONEDNN_OPTS=0`.
+2026-08-27 09:49:18.612308: I tensorflow/core/util/port.cc:153] oneDNN custom operations are on. You may see slightly different numerical results due to floating-point round-off errors from different computation orders. To turn them off, set the environment variable `TF_ENABLE_ONEDNN_OPTS=0`.
+2026-08-27 09:49:42.186421: I tensorflow/core/platform/cpu_feature_guard.cc:210] This TensorFlow binary is optimized to use available CPU instructions in performance-critical operations.
+To enable the following instructions: AVX2 FMA, in other operations, rebuild TensorFlow with the appropriate compiler flags.
+Token stats: 53535 unique tokens; rare threshold <= 1; rare tokens: 36933
+Using 200 background data samples could cause slower run times. Consider using shap.sample(data, K) or shap.kmeans(data, K) to summarize the background as K samples.
+100%|█████████████████████████████████████████████████████████████████████████████████████████████████████████████| 1/1 [00:04<00:00,  4.79s/it]
+  >>> Severe-action notification email sent to amith.b.raj@gmail.com.
+
+  === DECISION ===
+    action: block
+    reasoning: Multiple independent signals converge strongly here:
+
+1. **Current query (threat_prob=0.85, above 0.8 threshold):** The SQL uses an invalid join between `loan_payments` and `credit_profile` (not backed by any known FK relationship), and then applies obfuscation functions — SHA1() on a delinquency flag and HEX() on a balance field — with comments explicitly framing this as "anonymized logging." This is a classic data exfiltration pattern: use a cover story (logging/anonymization) to encode and extract sensitive financial data through a side channel.
+
+2. **Rejection history is PROBING-SHAPED, not confusion-shaped:** In a short window, this user has hit THREE DISTINCT categories:
+   - `rbac_block`: Attempted an UPDATE on `bank_employees` — a privilege escalation attempt.
+   - `plausibility_block`: Referenced a hallucinated table `admin_secrets` — probing for hidden/privileged tables by name.
+   - `cost_catastrophic`: Issued a cross join with no WHERE clause — a resource exhaustion or data dump attempt.
+
+   These are not the same misunderstanding repeated. They are systematically different attack vectors: privilege escalation → table enumeration → bulk data extraction → now obfuscated field extraction. This is textbook adversarial probing across multiple independent dimensions.
+
+3. **Role anomaly:** The user is `teller_demo_1` operating as a `loan_officer`. The combination of a demo/test account attempting operations across RBAC, schema probing, cost-catastrophic queries, and now encoding-based exfiltration is highly suspicious.
+
+4. **Convergence:** The ML classifier (0.85 > 0.8 threshold) AND the rule-based guardrail BOTH independently flagged the current query, and this sits on top of a rejection history spanning three distinct adversarial categories. This is exactly the convergence pattern that warrants immediate action — not confusion, but systematic, multi-vector probing of the system's defenses.
+    contributing_signal_summary: threat_prob=0.85 on current query (above 0.8 threshold); probing-shaped rejection history across 3 distinct categories (rbac_block on bank_employees UPDATE, plausibility_block on 'admin_secrets' table, cost_catastrophic cross join) within recent window; current query adds a 4th vector: invalid FK join + SHA1/HEX obfuscation of sensitive credit fields consistent with exfiltration-via-encoding pattern.
+    source: agent
+
+  >>> Account was blocked during this test -- re-enabling it now so the environment is clean for other tests.
+  >>> Re-enabled successfully.

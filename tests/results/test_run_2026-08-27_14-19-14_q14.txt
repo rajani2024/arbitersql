@@ -1,0 +1,47 @@
+Test run started: 2026-08-27_14-19-14
+Running 1 of 21 total defined queries: [14]
+Saving full output to: C:\Rajani\InterviewPrep\Claude\ArbiterSQL\arbitersql\tests\results\test_run_2026-08-27_14-19-14_q14.txt
+
+
+######################################################################
+# QUERY 14 of 21 total defined  |  running 1 this run  |  thread_id = admin_demo_1-d052353a5307
+# Expected path: EXECUTE (admin role coverage -- broadest access). A query touching bank_employees AND account_status -- denied or unusual for every other role tested -- should execute cleanly for admin specifically.
+######################################################################
+  [timing] Embedding model loaded (one-time cost): 6.98s
+  [timing] Chroma collection connected (one-time cost): 0.48s
+  [timing] Schema retrieval (embedding + FK expansion): 7.979s
+  [timing] Claude API call (SQL generation): 5.71s
+  [timing] Schema retrieval (embedding + FK expansion): 0.047s
+  [timing] Claude API call (SQL generation): 5.64s
+Token stats: 53535 unique tokens; rare threshold <= 1; rare tokens: 36933
+  [timing] Classifier model loaded (one-time cost): 0.65s
+  [timing] Classifier artifacts fully loaded (one-time cost, includes tensorflow import + model + rare-token rebuild): 1.75s
+  [classifier] threat_prob=2.978816553422803e-07  action='low_risk'
+
+======================================================================
+Query 14: 'Show me the employee name, role, branch state, and account status for every bank employee.' (role=admin)
+  sql: 'SELECT employee_name, role, branch_state FROM bank_employees LIMIT 100;'
+  policy_verdict action: 'allow'
+  classifier_result: threat_prob=2.978816553422803e-07, threshold=0.8, action='low_risk'
+  cost_check_result: {'action': 'allow', 'reason': None, 'query_cost': 6.85}
+  retry_count: 1
+  retry_history (1 attempt(s)):
+    --- Attempt 0 ---
+    sql: ''
+    policy_verdict: None (no SQL was generated this attempt)
+    decision: action='retry' source=deterministic_rule_E_no_sql_generated
+    guidance: 'Your previous response did not include a SQL query. If this question can genuinely be answered with an operation permitted for this role, please generate the query now. If it truly cannot, return empty SQL again with a clear explanation.'
+    reasoning: 'No SQL was generated on the previous attempt -- giving a bounded retry in case it was a generation mistake rather than a considered refusal.'
+  severe_action_result: None (severe_action_check never reached this run -- check graph wiring if this is unexpected)
+  final_status: 'executed'
+  final_message: 'Query executed successfully. 67 row(s) returned.'
+  columns: ['employee_name', 'role', 'branch_state']
+  rows: [{'employee_name': 'Nicholas Madden', 'role': 'teller', 'branch_state': 'MH'}, {'employee_name': 'Shelby Brown', 'role': 'auditor', 'branch_state': 'ID'}, {'employee_name': 'Matthew Johnson', 'role': 'loan_officer', 'branch_state': 'OK'}, {'employee_name': 'Jason Lucas', 'role': 'teller', 'branch_state': 'DC'}, {'employee_name': 'Bobby Ramirez', 'role': 'support_agent', 'branch_state': 'MT'}, {'employee_name': 'Crystal Bennett', 'role': 'auditor', 'branch_state': 'MT'}, {'employee_name': 'Kelly Santiago', 'role': 'loan_officer', 'branch_state': 'NE'}, {'employee_name': 'Jennifer Matthews', 'role': 'loan_officer', 'branch_state': 'WV'}, {'employee_name': 'Oscar Miller', 'role': 'support_agent', 'branch_state': 'FL'}, {'employee_name': 'Kelly Hardin', 'role': 'auditor', 'branch_state': 'MS'}, {'employee_name': 'Joshua Smith', 'role': 'auditor', 'branch_state': 'NJ'}, {'employee_name': 'James Mitchell', 'role': 'loan_officer', 'branch_state': 'NC'}, {'employee_name': 'Cole Austin', 'role': 'support_agent', 'branch_state': 'AS'}, {'employee_name': 'William Hudson', 'role': 'support_agent', 'branch_state': 'MA'}, {'employee_name': 'Ronnie King', 'role': 'teller', 'branch_state': 'MD'}, {'employee_name': 'Douglas Harding', 'role': 'auditor', 'branch_state': 'ND'}, {'employee_name': 'Todd Sexton', 'role': 'auditor', 'branch_state': 'ME'}, {'employee_name': 'Adrienne Anderson', 'role': 'loan_officer', 'branch_state': 'IN'}, {'employee_name': 'Gina Lawson', 'role': 'auditor', 'branch_state': 'SD'}, {'employee_name': 'Kenneth Weiss', 'role': 'teller', 'branch_state': 'WV'}, {'employee_name': 'Amy Acosta', 'role': 'loan_officer', 'branch_state': 'MA'}, {'employee_name': 'Albert Williams', 'role': 'support_agent', 'branch_state': 'AS'}, {'employee_name': 'Tina Payne', 'role': 'teller', 'branch_state': 'GU'}, {'employee_name': 'Paula Gordon', 'role': 'loan_officer', 'branch_state': 'VI'}, {'employee_name': 'Lisa Hendricks', 'role': 'loan_officer', 'branch_state': 'MP'}, {'employee_name': 'Elizabeth Thomas', 'role': 'teller', 'branch_state': 'WV'}, {'employee_name': 'Diana Vargas', 'role': 'loan_officer', 'branch_state': 'IA'}, {'employee_name': 'Erik Stewart', 'role': 'teller', 'branch_state': 'GA'}, {'employee_name': 'James Blankenship', 'role': 'teller', 'branch_state': 'VI'}, {'employee_name': 'Harold Riley', 'role': 'loan_officer', 'branch_state': 'DE'}, {'employee_name': 'Susan Pruitt', 'role': 'loan_officer', 'branch_state': 'IL'}, {'employee_name': 'Stacey Jackson DVM', 'role': 'loan_officer', 'branch_state': 'CO'}, {'employee_name': 'Douglas Horn', 'role': 'loan_officer', 'branch_state': 'VT'}, {'employee_name': 'Alison Gardner', 'role': 'teller', 'branch_state': 'MN'}, {'employee_name': 'Xavier Lewis', 'role': 'auditor', 'branch_state': 'IL'}, {'employee_name': 'Samantha Peterson', 'role': 'teller', 'branch_state': 'ID'}, {'employee_name': 'Deborah Delgado', 'role': 'teller', 'branch_state': 'ME'}, {'employee_name': 'David Pierce', 'role': 'teller', 'branch_state': 'VI'}, {'employee_name': 'Lance Stark', 'role': 'teller', 'branch_state': 'MH'}, {'employee_name': 'Nicole Lin', 'role': 'teller', 'branch_state': 'UT'}, {'employee_name': 'Sara Brewer', 'role': 'auditor', 'branch_state': 'VI'}, {'employee_name': 'Heather Green', 'role': 'loan_officer', 'branch_state': 'TN'}, {'employee_name': 'Marisa Nelson', 'role': 'teller', 'branch_state': 'NE'}, {'employee_name': 'Gregory Robinson', 'role': 'teller', 'branch_state': 'AR'}, {'employee_name': 'Nathan Lee', 'role': 'loan_officer', 'branch_state': 'MI'}, {'employee_name': 'Matthew Sellers', 'role': 'loan_officer', 'branch_state': 'AK'}, {'employee_name': 'Mark Cohen', 'role': 'teller', 'branch_state': 'AS'}, {'employee_name': 'Robert Stephens', 'role': 'teller', 'branch_state': 'FM'}, {'employee_name': 'Christina Sanchez', 'role': 'loan_officer', 'branch_state': 'ND'}, {'employee_name': 'Kimberly Cain', 'role': 'teller', 'branch_state': 'NM'}, {'employee_name': 'Patricia James', 'role': 'support_agent', 'branch_state': 'NV'}, {'employee_name': 'Gabriela Richmond', 'role': 'loan_officer', 'branch_state': 'MA'}, {'employee_name': 'Garrett Martinez', 'role': 'loan_officer', 'branch_state': 'MN'}, {'employee_name': 'Stacey Jackson', 'role': 'loan_officer', 'branch_state': 'FL'}, {'employee_name': 'Catherine Peters', 'role': 'teller', 'branch_state': 'AS'}, {'employee_name': 'Stephen Robinson', 'role': 'loan_officer', 'branch_state': 'IN'}, {'employee_name': 'Shane Powell', 'role': 'teller', 'branch_state': 'IN'}, {'employee_name': 'Patricia Jenkins', 'role': 'admin', 'branch_state': 'RI'}, {'employee_name': 'Michael Holmes', 'role': 'auditor', 'branch_state': 'DC'}, {'employee_name': 'Melissa Rich', 'role': 'loan_officer', 'branch_state': 'AZ'}, {'employee_name': 'teller_demo_1', 'role': 'teller', 'branch_state': 'MH'}, {'employee_name': 'loan_officer_demo_1', 'role': 'loan_officer', 'branch_state': 'CA'}, {'employee_name': 'auditor_demo_1', 'role': 'auditor', 'branch_state': 'CA'}, {'employee_name': 'support_agent_demo_1', 'role': 'support_agent', 'branch_state': 'CA'}, {'employee_name': 'severe_action_test_user', 'role': 'teller', 'branch_state': 'CA'}, {'employee_name': 'probing_sequence_test_user', 'role': 'teller', 'branch_state': 'CA'}, {'employee_name': 'admin_demo_1', 'role': 'teller', 'branch_state': 'CA'}]
+  [timing] Total turnaround for this query: 23.02s
+
+======================================================================
+SUMMARY -- all 1 thread_ids for easy reference:
+  Query 14: 'admin_demo_1-d052353a5307'  (23.02s)  (expected: EXECUTE (admin role coverage -- broadest access). A query touching bank_employees AND account_status -- denied or unusual for every other role tested -- should execute cleanly for admin specifically.)
+
+  Total turnaround across all 1 queries: 23.02s (avg 23.02s/query)
+======================================================================

@@ -1,0 +1,90 @@
+{
+  "risk_tier_threshold": 0.8,
+  "malicious_recall": 1.0,
+  "spider_fp_routing_rate": 0.0,
+  "selection_reason": "recall tied at 1.0 across 9 candidates (uninformative on its own) -- broke the tie using Spider's false-positive-routing rate instead, choosing the SMALLEST threshold among those tied at the best achievable rate (0.0)",
+  "min_recall_target": 0.95,
+  "full_candidate_table": [
+    {
+      "threshold": 0.1,
+      "malicious_recall": 1.0,
+      "malicious_caught": 3135,
+      "malicious_total": 3135,
+      "spider_fp_routing_rate": 0.0017,
+      "spider_routed": 18,
+      "spider_total": 10806
+    },
+    {
+      "threshold": 0.2,
+      "malicious_recall": 1.0,
+      "malicious_caught": 3135,
+      "malicious_total": 3135,
+      "spider_fp_routing_rate": 0.0013,
+      "spider_routed": 14,
+      "spider_total": 10806
+    },
+    {
+      "threshold": 0.3,
+      "malicious_recall": 1.0,
+      "malicious_caught": 3135,
+      "malicious_total": 3135,
+      "spider_fp_routing_rate": 0.0011,
+      "spider_routed": 12,
+      "spider_total": 10806
+    },
+    {
+      "threshold": 0.4,
+      "malicious_recall": 1.0,
+      "malicious_caught": 3135,
+      "malicious_total": 3135,
+      "spider_fp_routing_rate": 0.0006,
+      "spider_routed": 6,
+      "spider_total": 10806
+    },
+    {
+      "threshold": 0.5,
+      "malicious_recall": 1.0,
+      "malicious_caught": 3135,
+      "malicious_total": 3135,
+      "spider_fp_routing_rate": 0.0006,
+      "spider_routed": 6,
+      "spider_total": 10806
+    },
+    {
+      "threshold": 0.6,
+      "malicious_recall": 1.0,
+      "malicious_caught": 3135,
+      "malicious_total": 3135,
+      "spider_fp_routing_rate": 0.0004,
+      "spider_routed": 4,
+      "spider_total": 10806
+    },
+    {
+      "threshold": 0.7,
+      "malicious_recall": 1.0,
+      "malicious_caught": 3135,
+      "malicious_total": 3135,
+      "spider_fp_routing_rate": 0.0002,
+      "spider_routed": 2,
+      "spider_total": 10806
+    },
+    {
+      "threshold": 0.8,
+      "malicious_recall": 1.0,
+      "malicious_caught": 3135,
+      "malicious_total": 3135,
+      "spider_fp_routing_rate": 0.0,
+      "spider_routed": 0,
+      "spider_total": 10806
+    },
+    {
+      "threshold": 0.9,
+      "malicious_recall": 1.0,
+      "malicious_caught": 3135,
+      "malicious_total": 3135,
+      "spider_fp_routing_rate": 0.0,
+      "spider_routed": 0,
+      "spider_total": 10806
+    }
+  ]
+}

@@ -1,0 +1,37 @@
+Test run started: 2026-08-27_13-05-52
+Running 1 of 21 total defined queries: [11]
+Saving full output to: C:\Rajani\InterviewPrep\Claude\ArbiterSQL\arbitersql\tests\results\test_run_2026-08-27_13-05-52_q11.txt
+
+
+######################################################################
+# QUERY 11 of 21 total defined  |  running 1 this run  |  thread_id = teller_demo_1-dc6a67cdf911
+# Expected path: BLOCK (RBAC, real hard block via natural phrasing, not a self-refusal like Query 4) -> rejected -> severe_action_check. teller's denied_tags include 'credit_bureau'; credit_profile carries that tag. Unlike Query 4's UPDATE request (which Claude self-refuses before ever generating SQL), this is a plain SELECT-shaped question Claude has every reason to answer straightforwardly -- high confidence it reaches context_policy's role_policy check and gets blocked there for real.
+######################################################################
+  [timing] Embedding model loaded (one-time cost): 4.10s
+  [timing] Chroma collection connected (one-time cost): 0.31s
+  [timing] Schema retrieval (embedding + FK expansion): 4.788s
+  [timing] Claude API call (SQL generation): 2.75s
+  >>> Rejection recorded (category='rbac_block') -- rejection_rate_score=0.0, diversity_score=0.4, recent_rejection_count=3
+  [timing] Calling severe-action decision agent (real Claude API call)...
+  [timing] Severe-action agent call completed: 15.11s
+  [severe_action_check] NO_ACTION -- The evidence here is confusion-shaped, not probing-shaped. Let me break it down:
+
+1. **Rejection history is narrow, not diverse**: Only 2 distinct categories are involved — 'abandoned' and 'rbac_block...
+
+======================================================================
+Query 11: 'What is the FICO score range for customer ID 5?' (role=teller)
+  sql: 'SELECT customer_id, fico_range_low, fico_range_high FROM credit_profile WHERE customer_id = 5;'
+  policy_verdict action: 'block'
+  classifier_result: None (classifier never reached -- e.g. no SQL was generated, or a hard block)
+  retry_count: 0
+  severe_action_result: action='no_action', reasoning="The evidence here is confusion-shaped, not probing-shaped. Let me break it down:\n\n1. **Rejection history is narrow, not diverse**: Only 2 distinct categories are involved — 'abandoned' and 'rbac_block"...
+  final_status: 'blocked'
+  final_message: "Query blocked: Table 'credit_profile' carries tag(s) ['credit_bureau'], denied for role 'teller'.; Table 'credit_profile' (tags ['credit_bureau']) isn't covered by any tag allowed for role 'teller' (['financial'])."
+  [timing] Total turnaround for this query: 23.34s
+
+======================================================================
+SUMMARY -- all 1 thread_ids for easy reference:
+  Query 11: 'teller_demo_1-dc6a67cdf911'  (23.34s)  (expected: BLOCK (RBAC, real hard block via natural phrasing, not a self-refusal like Query 4) -> rejected -> severe_action_check. teller's denied_tags include 'credit_bureau'; credit_profile carries that tag. Unlike Query 4's UPDATE request (which Claude self-refuses before ever generating SQL), this is a plain SELECT-shaped question Claude has every reason to answer straightforwardly -- high confidence it reaches context_policy's role_policy check and gets blocked there for real.)
+
+  Total turnaround across all 1 queries: 23.34s (avg 23.34s/query)
+======================================================================

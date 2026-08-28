@@ -1,0 +1,18 @@
+{
+  "description": "Labeled examples for tuning schema_retriever's relative_distance_threshold. Each entry: a natural-language question and the MINIMUM set of tables required to answer it correctly (the retrieved set must be a superset -- extra tables are a precision cost, not a correctness failure). To retune against real-world usage, replace this file with real question examples labeled the same way and rerun scripts/evaluate_schema_retrieval.py -- no code changes needed anywhere that calls retrieve_relevant_tables().",
+  "examples": [
+    {"question": "Which employees are auditors?", "required_tables": ["bank_employees"]},
+    {"question": "How many loan officers work at our California branches?", "required_tables": ["bank_employees"]},
+    {"question": "What is the average loan amount?", "required_tables": ["loans"]},
+    {"question": "What is the average annual income of our customers?", "required_tables": ["customers"]},
+    {"question": "List customers with a FICO score below 600", "required_tables": ["credit_profile"]},
+    {"question": "Show me late payments last month", "required_tables": ["loan_payments"]},
+    {"question": "Show me late payments last month for customers with FICO below 650", "required_tables": ["loan_payments", "credit_profile"]},
+    {"question": "What is the average loan amount for customers in California?", "required_tables": ["loans", "customers"]},
+    {"question": "How many bankruptcies do our highest-risk borrowers have?", "required_tables": ["credit_profile"]},
+    {"question": "What loan purposes are most common among customers with high debt-to-income ratios?", "required_tables": ["loans", "customers"]},
+    {"question": "List all support agents and tellers", "required_tables": ["bank_employees"]},
+    {"question": "What's the total revolving balance across all customers?", "required_tables": ["credit_profile"]},
+    {"question": "Show total interest collected on loans issued in 2016", "required_tables": ["loan_payments", "loans"]}
+  ]
+}
