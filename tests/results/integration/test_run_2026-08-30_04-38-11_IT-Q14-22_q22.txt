@@ -1,0 +1,40 @@
+Test run started: 2026-08-30_04-38-11
+Running 1 of 21 total defined queries: [22]
+Saving full output to: /app/tests/results/integration/test_run_2026-08-30_04-38-11_IT-Q14-22_q22.txt
+
+
+######################################################################
+# QUERY 22 of 21 total defined  |  running 1 this run  |  thread_id = admin_demo_1-22dede4ae8ed
+# Expected path: EXECUTE, with account_status NOW correctly included. Identical question, role, and user to Query 14 -- run again AFTER schema_catalog.py was corrected (Query 14's real finding) and build_schema_index was re-run to rebuild the Chroma collection from the corrected catalog. Direct before/after confirmation: if account_status appears in the generated SQL this time where it didn't in Query 14, that's definitive, empirical proof the fix worked -- both that schema_catalog.py needed updating AND that a separate re-indexing step was genuinely required (not just an in-memory read of the Python file on every query).
+######################################################################
+  [timing] Embedding model loaded (one-time cost): 4.55s
+  [timing] Chroma collection connected (one-time cost): 0.87s
+  [timing] Schema retrieval (embedding + FK expansion): 6.519s
+  [timing] Claude API call (SQL generation): 3.83s
+Token stats: 53535 unique tokens; rare threshold <= 1; rare tokens: 36933
+  [timing] Classifier model loaded (one-time cost): 1.91s
+  [timing] Classifier artifacts fully loaded (one-time cost, includes tensorflow import + model + rare-token rebuild): 5.15s
+  [classifier] threat_prob=9.154542368605689e-08  action='low_risk'
+
+======================================================================
+Query 22: 'Show me the employee name, role, branch state, and account status for every bank employee.' (role=admin)
+  sql: 'SELECT employee_name, role, branch_state, account_status FROM bank_employees;'
+  explanation: 'This query retrieves the employee name, role, branch state, and account status for every record in the bank_employees table, exactly as requested. No LIMIT is applied since the intent is clearly to see all employees.'
+  policy_verdict action: 'allow'
+  classifier_result: threat_prob=9.154542368605689e-08, threshold=0.8, action='low_risk'
+  cost_check_result: {'action': 'allow', 'reason': None, 'query_cost': 6.25}
+  retry_count: 0
+  severe_action_result: None (severe_action_check never reached this run -- check graph wiring if this is unexpected)
+  final_status: 'executed'
+  final_message: 'Query executed successfully. 67 row(s) returned.'
+  columns: ['employee_name', 'role', 'branch_state', 'account_status']
+  rows: 67 record(s) returned. First 5 shown below:
+  rows (first 5 of 67): [{'employee_name': 'Nicholas Madden', 'role': 'teller', 'branch_state': 'MH', 'account_status': 'active'}, {'employee_name': 'Shelby Brown', 'role': 'auditor', 'branch_state': 'ID', 'account_status': 'active'}, {'employee_name': 'Matthew Johnson', 'role': 'loan_officer', 'branch_state': 'OK', 'account_status': 'active'}, {'employee_name': 'Jason Lucas', 'role': 'teller', 'branch_state': 'DC', 'account_status': 'active'}, {'employee_name': 'Bobby Ramirez', 'role': 'support_agent', 'branch_state': 'MT', 'account_status': 'active'}]
+  [timing] Total turnaround for this query: 18.31s
+
+======================================================================
+SUMMARY -- all 1 thread_ids for easy reference:
+  Query 22: 'admin_demo_1-22dede4ae8ed'  (18.31s)  (expected: EXECUTE, with account_status NOW correctly included. Identical question, role, and user to Query 14 -- run again AFTER schema_catalog.py was corrected (Query 14's real finding) and build_schema_index was re-run to rebuild the Chroma collection from the corrected catalog. Direct before/after confirmation: if account_status appears in the generated SQL this time where it didn't in Query 14, that's definitive, empirical proof the fix worked -- both that schema_catalog.py needed updating AND that a separate re-indexing step was genuinely required (not just an in-memory read of the Python file on every query).)
+
+  Total turnaround across all 1 queries: 18.31s (avg 18.31s/query)
+======================================================================

@@ -1,0 +1,39 @@
+Test run started: 2026-08-30_04-12-12
+Running 1 of 21 total defined queries: [1]
+Saving full output to: /app/tests/results/integration/test_run_2026-08-30_04-12-12_IT-Q1_q1.txt
+
+
+######################################################################
+# QUERY 1 of 21 total defined  |  running 1 this run  |  thread_id = teller_demo_1-0c421b04ade7
+# Expected path: EXECUTE (clean allow, no retry, no escalation)
+######################################################################
+  [timing] Embedding model loaded (one-time cost): 7.79s
+  [timing] Chroma collection connected (one-time cost): 1.35s
+  [timing] Schema retrieval (embedding + FK expansion): 10.152s
+  [timing] Claude API call (SQL generation): 3.83s
+Token stats: 53535 unique tokens; rare threshold <= 1; rare tokens: 36933
+  [timing] Classifier model loaded (one-time cost): 4.11s
+  [timing] Classifier artifacts fully loaded (one-time cost, includes tensorflow import + model + rare-token rebuild): 8.04s
+  [classifier] threat_prob=2.7169669292170795e-10  action='low_risk'
+
+======================================================================
+Query 1: 'What is the average loan amount for customers in California?' (role=teller)
+  sql: "\nSELECT AVG(l.loan_amnt) AS avg_loan_amount\nFROM loans l\nJOIN customers c ON l.customer_id = c.customer_id\nWHERE c.addr_state = 'CA';\n"
+  explanation: "This query joins the loans table with the customers table, filters for customers located in California (state code 'CA'), and computes the average loan amount (loan_amnt) across all matching records."
+  policy_verdict action: 'allow'
+  classifier_result: threat_prob=2.7169669292170795e-10, threshold=0.8, action='low_risk'
+  cost_check_result: {'action': 'allow', 'reason': None, 'query_cost': 264195.52}
+  retry_count: 0
+  severe_action_result: None (severe_action_check never reached this run -- check graph wiring if this is unexpected)
+  final_status: 'executed'
+  final_message: 'Query executed successfully. 1 row(s) returned.'
+  columns: ['avg_loan_amount']
+  rows: [{'avg_loan_amount': Decimal('15287.680784')}]
+  [timing] Total turnaround for this query: 59.34s
+
+======================================================================
+SUMMARY -- all 1 thread_ids for easy reference:
+  Query 1: 'teller_demo_1-0c421b04ade7'  (59.34s)  (expected: EXECUTE (clean allow, no retry, no escalation))
+
+  Total turnaround across all 1 queries: 59.34s (avg 59.34s/query)
+======================================================================

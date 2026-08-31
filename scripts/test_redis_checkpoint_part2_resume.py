@@ -15,7 +15,10 @@ from langgraph.graph import StateGraph, START, END
 from langgraph.types import interrupt, Command
 from langgraph.checkpoint.redis import RedisSaver
 
-REDIS_URL = "redis://localhost:6379"
+import os
+REDIS_URL = f"redis://{os.getenv('REDIS_HOST', '127.0.0.1')}:{os.getenv('REDIS_PORT', 6379)}"
+
+#REDIS_URL = "redis://localhost:6379"
 THREAD_ID = "redis-persistence-test-1"
 
 

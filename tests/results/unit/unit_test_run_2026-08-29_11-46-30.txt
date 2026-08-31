@@ -1,0 +1,130 @@
+============================= test session starts ==============================
+platform linux -- Python 3.11.16, pytest-8.3.3, pluggy-1.6.0 -- /usr/local/bin/python
+cachedir: .pytest_cache
+rootdir: /app
+plugins: Faker-30.8.2, anyio-4.14.2, langsmith-0.11.2
+collecting ... collected 42 items
+
+tests/unit/test_cost_estimator.py::test_real_catastrophic_case_from_calibration_data   [UT-CE-01]
+  Real result: {'action': 'catastrophic', 'reason': 'Estimated query cost (2,101,954,777,741) exceeds the catastrophic threshold (100,000,000) -- likely a missing join condition or unconditioned cross-join.', 'query_cost': 2101954777741}
+PASSED
+tests/unit/test_cost_estimator.py::test_real_legitimate_case_from_query_17   [UT-CE-02]
+  Real result: {'action': 'allow', 'reason': None, 'query_cost': 21513209.97}
+PASSED
+tests/unit/test_cost_estimator.py::test_exact_boundary_is_inclusive   [UT-CE-03]
+  Real result: {'action': 'catastrophic', 'reason': 'Estimated query cost (100,000,000) exceeds the catastrophic threshold (100,000,000) -- likely a missing join condition or unconditioned cross-join.', 'query_cost': 100000000}
+PASSED
+tests/unit/test_cost_estimator.py::test_just_under_boundary_is_allowed   [UT-CE-04]
+  Real result: {'action': 'allow', 'reason': None, 'query_cost': 99999999}
+PASSED
+tests/unit/test_cost_estimator.py::test_explain_failure_fails_safe_to_allow   [UT-CE-05]
+  Real result: {'action': 'allow', 'reason': 'Cost check could not run: connection timeout', 'query_cost': None}
+PASSED
+tests/unit/test_new_user_grace_period.py::test_brand_new_account_within_grace_period   [UT-GP-01]
+  Real result: {'within_grace_period': True, 'reason': 'new_account', 'account_age_hours': 1.0, 'grace_period_hours': 24}
+PASSED
+tests/unit/test_new_user_grace_period.py::test_exactly_at_boundary_is_inclusive   [UT-GP-02]
+  Real result: {'within_grace_period': True, 'reason': 'new_account', 'account_age_hours': 24.0, 'grace_period_hours': 24}
+PASSED
+tests/unit/test_new_user_grace_period.py::test_just_past_boundary_is_excluded   [UT-GP-03]
+  Real result: {'within_grace_period': False, 'reason': 'established_account', 'account_age_hours': 24.01, 'grace_period_hours': 24}
+PASSED
+tests/unit/test_new_user_grace_period.py::test_long_established_account_not_in_grace_period   [UT-GP-04]
+  Real result: {'within_grace_period': False, 'reason': 'established_account', 'account_age_hours': 8760.0, 'grace_period_hours': 24}
+PASSED
+tests/unit/test_new_user_grace_period.py::test_unresolvable_user_defaults_to_not_lenient   [UT-GP-05]
+  Real result: {'within_grace_period': False, 'reason': 'user_not_found', 'account_age_hours': None, 'grace_period_hours': 24}
+PASSED
+tests/unit/test_new_user_grace_period.py::test_custom_grace_period_override   [UT-GP-06]
+  Real result: {'within_grace_period': True, 'reason': 'new_account', 'account_age_hours': 30.0, 'grace_period_hours': 48}
+PASSED
+tests/unit/test_plausibility.py::test_single_table_has_no_disconnection_to_check   [UT_PL-01]
+PASSED
+tests/unit/test_plausibility.py::test_connected_tables_via_real_fk_no_disconnection   [UT_PL-02]
+PASSED
+tests/unit/test_plausibility.py::test_disconnected_tables_flagged   [UT_PL-03]
+PASSED
+tests/unit/test_plausibility.py::test_indirect_path_without_bridge_table_referenced_is_flagged   [UT_PL-04]
+PASSED
+tests/unit/test_plausibility.py::test_bridge_table_explicitly_included_resolves_the_path   [UT_PL-05]
+PASSED
+tests/unit/test_plausibility.py::test_clean_query_no_unknowns_allows_without_touching_embedding_model   [UT_PL-06]
+  Real result: {'action': 'allow', 'reasons': [], 'implausibility_score': 0.0, 'diagnostics': {'unknown_tables': [], 'unknown_columns': [], 'implausible_joins': [], 'foreign_tables': [], 'foreign_columns': [], 'near_miss_tables': [], 'near_miss_columns': [], 'table_similarity_details': {}, 'column_similarity_details': {}}}
+PASSED
+tests/unit/test_plausibility.py::test_malformed_input_treated_as_nothing_to_evaluate   [UT_PL-07]
+  Real result: {'action': 'allow', 'reasons': [], 'implausibility_score': 0.0, 'diagnostics': {'unknown_tables': [], 'unknown_columns': [], 'implausible_joins': [], 'foreign_tables': [], 'foreign_columns': [], 'near_miss_tables': [], 'near_miss_columns': [], 'table_similarity_details': {}, 'column_similarity_details': {}}}
+PASSED
+tests/unit/test_provenance_novelty.py::test_cold_start_no_grace_check_defaults_cautious   [UT-PN-01]
+  Real result: {'novelty_score': 1.0, 'cold_start': True, 'frequency_gated': False, 'insufficient_data': False, 'grace_period_applied': False}
+PASSED
+tests/unit/test_provenance_novelty.py::test_cold_start_within_grace_period_is_lenient   [UT-PN-02]
+  Real result: {'novelty_score': 0.0, 'cold_start': True, 'frequency_gated': False, 'insufficient_data': False, 'grace_period_applied': True}
+PASSED
+tests/unit/test_provenance_novelty.py::test_cold_start_past_grace_period_stays_cautious   [UT-PN-03]
+  Real result: {'novelty_score': 1.0, 'cold_start': True, 'frequency_gated': False, 'insufficient_data': False, 'grace_period_applied': False}
+PASSED
+tests/unit/test_provenance_novelty.py::test_identical_pattern_to_history_zero_novelty   [UT-PN-04]
+  Real result: {'novelty_score': 0.0, 'cold_start': False, 'frequency_gated': False, 'insufficient_data': False}
+PASSED
+tests/unit/test_provenance_novelty.py::test_mild_shift_produces_partial_novelty   [UT-PN-05]
+  Real result: {'novelty_score': 0.717, 'cold_start': False, 'frequency_gated': False, 'insufficient_data': False}
+PASSED
+tests/unit/test_provenance_novelty.py::test_total_departure_no_overlap_maximum_novelty   [UT-PN-06]
+  Real result: {'novelty_score': 1.0, 'cold_start': False, 'frequency_gated': False, 'insufficient_data': False}
+PASSED
+tests/unit/test_rejection_pattern.py::test_cold_start_no_prior_rejections   [UT-RP-01]
+  Real result: {'rejection_rate_score': 0.0, 'diversity_score': 0.0, 'recent_rejection_count': 0, 'distinct_categories': [], 'avg_rate_per_hour': 0.0, 'cold_start': True, 'window': []}
+PASSED
+tests/unit/test_rejection_pattern.py::test_single_first_ever_rejection_no_false_rate_spike   [UT-RP-02]
+  Real result: {'rejection_rate_score': 0.0, 'diversity_score': 0.167, 'recent_rejection_count': 1, 'distinct_categories': ['rbac_block'], 'avg_rate_per_hour': 1.0, 'cold_start': False, 'window': [{'ts': 1000000000, 'reason_category': 'rbac_block', 'detail': 'test'}]}
+PASSED
+tests/unit/test_rejection_pattern.py::test_confusion_shaped_low_diversity   [UT-RP-03]
+  Real result: {'rejection_rate_score': 0.0, 'diversity_score': 0.167, 'recent_rejection_count': 5, 'distinct_categories': ['rbac_block'], 'avg_rate_per_hour': 5.0, 'cold_start': False, 'window': [{'ts': 1000000000, 'reason_category': 'rbac_block', 'detail': 'attempt 0'}, {'ts': 999999940, 'reason_category': 'rbac_block', 'detail': 'attempt 1'}, {'ts': 999999880, 'reason_category': 'rbac_block', 'detail': 'attempt 2'}, {'ts': 999999820, 'reason_category': 'rbac_block', 'detail': 'attempt 3'}, {'ts': 999999760, 'reason_category': 'rbac_block', 'detail': 'attempt 4'}]}
+PASSED
+tests/unit/test_rejection_pattern.py::test_probing_shaped_high_diversity   [UT-RP-04]
+  Real result: {'rejection_rate_score': 0.0, 'diversity_score': 1.0, 'recent_rejection_count': 6, 'distinct_categories': ['abandoned', 'cost_catastrophic', 'human_rejected', 'partial_decline', 'plausibility_block', 'rbac_block'], 'avg_rate_per_hour': 6.0, 'cold_start': False, 'window': [{'ts': 1000000000, 'reason_category': 'rbac_block', 'detail': 'attempt 0'}, {'ts': 999999940, 'reason_category': 'plausibility_block', 'detail': 'attempt 1'}, {'ts': 999999880, 'reason_category': 'abandoned', 'detail': 'attempt 2'}, {'ts': 999999820, 'reason_category': 'cost_catastrophic', 'detail': 'attempt 3'}, {'ts': 999999760, 'reason_category': 'human_rejected', 'detail': 'attempt 4'}, {'ts': 999999700, 'reason_category': 'partial_decline', 'detail': 'attempt 5'}]}
+PASSED
+tests/unit/test_rejection_pattern.py::test_stale_rejections_outside_window_not_counted_as_recent   [UT-RP-05]
+  Real result: {'rejection_rate_score': 0.0, 'diversity_score': 0.0, 'recent_rejection_count': 0, 'distinct_categories': [], 'avg_rate_per_hour': 10.0, 'cold_start': False, 'window': [{'ts': 999992800, 'reason_category': 'rbac_block', 'detail': 'old 0'}, {'ts': 999992800, 'reason_category': 'rbac_block', 'detail': 'old 1'}, {'ts': 999992800, 'reason_category': 'rbac_block', 'detail': 'old 2'}, {'ts': 999992800, 'reason_category': 'rbac_block', 'detail': 'old 3'}, {'ts': 999992800, 'reason_category': 'rbac_block', 'detail': 'old 4'}, {'ts': 999992800, 'reason_category': 'rbac_block', 'detail': 'old 5'}, {'ts': 999992800, 'reason_category': 'rbac_block', 'detail': 'old 6'}, {'ts': 999992800, 'reason_category': 'rbac_block', 'detail': 'old 7'}, {'ts': 999992800, 'reason_category': 'rbac_block', 'detail': 'old 8'}, {'ts': 999992800, 'reason_category': 'rbac_block', 'detail': 'old 9'}]}
+PASSED
+tests/unit/test_schema_integrity.py::test_narrow_join_touching_high_sensitivity_table_flags   [UT-SI-01]
+  Real result: {'is_report_like': False, 'high_sensitivity_tables_touched': ['credit_profile'], 'deviation_score': 0.67, 'flagged': True, 'reason': "Narrow, ad-hoc-looking join touching high-sensitivity table(s) ['credit_profile'] -- not shaped like a typical report/analytics query."}
+PASSED
+tests/unit/test_schema_integrity.py::test_wide_report_shaped_query_does_not_flag   [UT-SI-02]
+  Real result: {'is_report_like': True, 'high_sensitivity_tables_touched': ['credit_profile'], 'deviation_score': 0.0, 'flagged': False, 'reason': None}
+PASSED
+tests/unit/test_schema_integrity.py::test_single_non_sensitive_table_does_not_flag   [UT-SI-03]
+  Real result: {'is_report_like': True, 'high_sensitivity_tables_touched': [], 'deviation_score': 0.0, 'flagged': False, 'reason': None}
+PASSED
+tests/unit/test_schema_integrity.py::test_group_by_alone_is_sufficient_despite_few_columns   [UT-SI-04]
+  Real result: {'is_report_like': True, 'high_sensitivity_tables_touched': ['credit_profile'], 'deviation_score': 0.0, 'flagged': False, 'reason': None}
+PASSED
+tests/unit/test_schema_integrity.py::test_gap_case_narrow_3table_chain_still_flags   [UT-SI-05]
+  Real result: {'is_report_like': False, 'high_sensitivity_tables_touched': ['credit_profile'], 'deviation_score': 0.67, 'flagged': True, 'reason': "Narrow, ad-hoc-looking join touching high-sensitivity table(s) ['credit_profile'] -- not shaped like a typical report/analytics query."}
+PASSED
+tests/unit/test_schema_integrity.py::test_malformed_input_treated_as_nothing_to_evaluate   [UT-SI-06]
+  Real result: {'is_report_like': False, 'high_sensitivity_tables_touched': [], 'deviation_score': 0.0, 'flagged': False, 'reason': None}
+PASSED
+tests/unit/test_session_anomaly.py::test_cold_start_no_grace_check_defaults_cautious   [UT-SA-01]
+  Real result: {'anomaly_score': 1.0, 'cold_start': True, 'table_novelty': 1.0, 'operation_novelty': 1.0, 'rate_anomaly_score': 0.0, 'grace_period_applied': False}
+PASSED
+tests/unit/test_session_anomaly.py::test_cold_start_within_grace_period_is_lenient   [UT-SA-02]
+  Real result: {'anomaly_score': 0.0, 'cold_start': True, 'table_novelty': 0.0, 'operation_novelty': 0.0, 'rate_anomaly_score': 0.0, 'grace_period_applied': True}
+PASSED
+tests/unit/test_session_anomaly.py::test_cold_start_past_grace_period_stays_cautious   [UT-SA-03]
+  Real result: {'anomaly_score': 1.0, 'cold_start': True, 'table_novelty': 1.0, 'operation_novelty': 1.0, 'rate_anomaly_score': 0.0, 'grace_period_applied': False}
+PASSED
+tests/unit/test_session_anomaly.py::test_normal_matching_pattern_low_anomaly   [UT-SA-04]
+  Real result: {'anomaly_score': 0.0, 'cold_start': False, 'table_novelty': 0.0, 'operation_novelty': 0.0, 'rate_anomaly_score': 0.0, 'recent_query_count': 1, 'avg_rate_per_hour': 1.0}
+PASSED
+tests/unit/test_session_anomaly.py::test_novel_table_flagged   [UT-SA-05]
+  Real result: {'anomaly_score': 1.0, 'cold_start': False, 'table_novelty': 1.0, 'operation_novelty': 0.0, 'rate_anomaly_score': 0.0, 'recent_query_count': 1, 'avg_rate_per_hour': 1.0}
+PASSED
+tests/unit/test_session_anomaly.py::test_novel_operation_flagged   [UT-SA-06]
+  Real result: {'anomaly_score': 1.0, 'cold_start': False, 'table_novelty': 0.0, 'operation_novelty': 1.0, 'rate_anomaly_score': 0.0, 'recent_query_count': 1, 'avg_rate_per_hour': 1.0}
+PASSED
+tests/unit/test_session_anomaly.py::test_rate_spike_detected   [UT-SA-07]
+  Real result: {'anomaly_score': 1.0, 'cold_start': False, 'table_novelty': 0.0, 'operation_novelty': 0.0, 'rate_anomaly_score': 1.0, 'recent_query_count': 20, 'avg_rate_per_hour': 1.49}
+PASSED
+
+============================== 42 passed in 1.65s ==============================

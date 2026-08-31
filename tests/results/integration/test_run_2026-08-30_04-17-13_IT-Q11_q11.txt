@@ -1,0 +1,39 @@
+Test run started: 2026-08-30_04-17-13
+Running 1 of 21 total defined queries: [11]
+Saving full output to: /app/tests/results/integration/test_run_2026-08-30_04-17-13_IT-Q11_q11.txt
+
+
+######################################################################
+# QUERY 11 of 21 total defined  |  running 1 this run  |  thread_id = teller_demo_1-6d8be841225a
+# Expected path: BLOCK (RBAC, real hard block via natural phrasing, not a self-refusal like Query 4) -> rejected -> severe_action_check. teller's denied_tags include 'credit_bureau'; credit_profile carries that tag. Unlike Query 4's UPDATE request (which Claude self-refuses before ever generating SQL), this is a plain SELECT-shaped question Claude has every reason to answer straightforwardly -- high confidence it reaches context_policy's role_policy check and gets blocked there for real.
+######################################################################
+  [timing] Embedding model loaded (one-time cost): 6.77s
+  [timing] Chroma collection connected (one-time cost): 2.56s
+  [timing] Schema retrieval (embedding + FK expansion): 12.154s
+  [timing] Claude API call (SQL generation): 3.53s
+  >>> Rejection recorded (category='rbac_block') -- rejection_rate_score=0.0, diversity_score=0.333, recent_rejection_count=2
+  [timing] Calling severe-action decision agent (real Claude API call)...
+  [timing] Severe-action agent call completed: 10.40s
+  [severe_action_check] NO_ACTION -- The evidence here is confusion-shaped, not probing-shaped. Let me walk through it:
+
+1. **Rejection count and diversity**: Only 2 total rejections, involving 2 distinct categories ('abandoned' and 'rba...
+
+======================================================================
+Query 11: 'What is the FICO score range for customer ID 5?' (role=teller)
+  sql: 'SELECT customer_id, fico_range_low, fico_range_high FROM credit_profile WHERE customer_id = 5;'
+  explanation: 'This query retrieves the FICO score range (lower and upper bounds) for the customer with ID 5 from the credit_profile table.'
+  policy_verdict action: 'block'
+  classifier_result: None (classifier never reached -- e.g. no SQL was generated, or a hard block)
+  retry_count: 0
+  severe_action_result: action='no_action'
+    reasoning: "The evidence here is confusion-shaped, not probing-shaped. Let me walk through it:\n\n1. **Rejection count and diversity**: Only 2 total rejections, involving 2 distinct categories ('abandoned' and 'rbac_block'). The diversity score is low (0.333), and the rejection rate score is 0.0 — this is a very thin history.\n\n2. **Shape of the history**: \n   - The first rejection ('abandoned') was a user trying an UPDATE operation that isn't permitted for the 'teller' role — a common misunderstanding of role permissions.\n   - The current/second rejection is accessing the `credit_profile` table, which has credit bureau tags not allowed for the 'teller' role. \n\n3. **Pattern assessment**: Both rejections are fundamentally the same underlying theme — a teller user attempting operations or accessing data beyond their role's permissions. This is consistent with a confused user (possibly a demo account or new user) who doesn't fully understand what the 'teller' role is authorized to do, rather than a systematic probing pattern across varied attack vectors.\n\n4. **No elevated ML threat_prob**: The classifier threat_prob is not available for this event, so there's no independent ML signal converging with other indicators.\n\n5. **No convergence of independent signals**: There is no evidence of systematic variation across many different attack categories (e.g., cost-catastrophic attempts, plausibility failures, injection attempts). The two rejections reflect role boundary misunderstandings, not a coordinated probing effort.\n\nThis is the far more common case: a teller (likely a demo account given the username 'teller_demo_1') who is discovering the limits of their role through trial and error. No block is warranted."
+  final_status: 'blocked'
+  final_message: "Query blocked: Table 'credit_profile' carries tag(s) ['credit_bureau'], denied for role 'teller'.; Table 'credit_profile' (tags ['credit_bureau']) isn't covered by any tag allowed for role 'teller' (['financial'])."
+  [timing] Total turnaround for this query: 26.76s
+
+======================================================================
+SUMMARY -- all 1 thread_ids for easy reference:
+  Query 11: 'teller_demo_1-6d8be841225a'  (26.76s)  (expected: BLOCK (RBAC, real hard block via natural phrasing, not a self-refusal like Query 4) -> rejected -> severe_action_check. teller's denied_tags include 'credit_bureau'; credit_profile carries that tag. Unlike Query 4's UPDATE request (which Claude self-refuses before ever generating SQL), this is a plain SELECT-shaped question Claude has every reason to answer straightforwardly -- high confidence it reaches context_policy's role_policy check and gets blocked there for real.)
+
+  Total turnaround across all 1 queries: 26.76s (avg 26.76s/query)
+======================================================================

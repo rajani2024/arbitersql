@@ -1,0 +1,39 @@
+# Keeps the build context small and fast, and prevents accidentally
+# baking local, host-specific, or sensitive files into the image.
+#
+# IMPORTANT DISTINCTION from .gitignore: files can be correctly
+# excluded from git (too large/binary to version-control) while still
+# being REQUIRED here, because the running app needs them at runtime
+# inside the container. The trained classifier model (app/models/),
+# the vector store (vector_store/), and processed training data
+# (data/processed/) are exactly this case -- git-ignored, but NOT
+# docker-ignored, since classifier_scoring_node/schema retrieval would
+# fail without them actually being present in the image.
+
+.venv/
+venv/
+__pycache__/
+*.pyc
+.git/
+.gitignore
+
+# Real secrets -- .env is passed in at RUN time via env_file in
+# docker-compose.yml, never baked into the image itself.
+.env
+
+tests/results/
+
+# The app container never reads data/raw/ directly -- that data is
+# loaded into MySQL via the mysql service's OWN, separate volume mount
+# (./data:/var/lib/mysql-files/data in docker-compose.yml), completely
+# independent of the app's build context. Excluding this specifically
+# (found necessary after a real, huge build-context transfer -- these
+# are the original, large source CSVs, not something the app itself
+# ever needs). data/processed/ IS still needed by the app at runtime
+# (the classifier's training artifacts), so that stays included.
+data/raw/*
+
+.vscode/
+.idea/
+.DS_Store
+*.log

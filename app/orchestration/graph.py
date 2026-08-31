@@ -410,7 +410,8 @@ TTL_CONFIG = {
     "refresh_on_read": False,
 }
 
-REDIS_URL = "redis://localhost:6379"
+#REDIS_URL = "redis://localhost:6379"
+REDIS_URL = f"redis://{os.getenv('REDIS_HOST', '127.0.0.1')}:{os.getenv('REDIS_PORT', 6379)}"
 
 # from_conn_string() returns a @contextmanager generator. Calling
 # .__enter__() without a matching .__exit__() is what `with cm as x:`
@@ -579,7 +580,12 @@ def _print_final_state(label: str, question: str, role: str, final_state: dict):
     execution_result = final_state.get("execution_result")
     if execution_result and execution_result.get("success"):
         print(f"  columns: {execution_result['columns']}")
-        #print(f"  rows: {execution_result['rows']}")
+        rows = execution_result['rows']
+        if len(rows) <= 5:
+            print(f"  rows: {rows}")
+        else:
+            print(f"  rows: {len(rows)} record(s) returned. First 5 shown below:")
+            print(f"  rows (first 5 of {len(rows)}): {rows[:5]}")
 
 
 if __name__ == "__main__":

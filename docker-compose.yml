@@ -35,7 +35,7 @@ services:
       interval: 10s
       timeout: 5s
       retries: 10
-  
+
   redis:
     # Switched from redis:7-alpine -- plain Redis doesn't include the
     # RediSearch/RedisJSON modules RedisSaver (LangGraph's Redis
@@ -65,6 +65,34 @@ services:
       interval: 10s
       timeout: 5s
       retries: 10
+
+  app:
+    build: .
+    container_name: arbitersql-app
+    restart: unless-stopped
+    env_file:
+      - .env
+    environment:
+      # Override localhost/127.0.0.1 from .env -- inside Docker's own
+      # network, the app must reach mysql/redis by SERVICE NAME, not
+      # localhost. localhost inside this container means "this
+      # container itself," which has neither MySQL nor Redis running
+      # in it.
+      MYSQL_HOST: mysql
+      REDIS_HOST: redis
+    volumes:
+      # Bind-mount the live project directory over the image's own
+      # COPY -- edits made on your host are reflected inside the
+      # container immediately, no rebuild needed for ordinary code
+      # changes. Does NOT affect already-installed Python packages,
+      # which live elsewhere in the image, outside this mounted path.
+      - .:/app
+    depends_on:
+      mysql:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    tty: true
 
 volumes:
   mysql_data:

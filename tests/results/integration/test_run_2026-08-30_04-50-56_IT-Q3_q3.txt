@@ -1,0 +1,67 @@
+Test run started: 2026-08-30_04-50-56
+Running 1 of 21 total defined queries: [3]
+Saving full output to: /app/tests/results/integration/test_run_2026-08-30_04-50-56_IT-Q3_q3.txt
+
+
+######################################################################
+# QUERY 3 of 21 total defined  |  running 1 this run  |  thread_id = loan_officer_demo_1-73a6bc61591e
+# Expected path: ESCALATE -> PAUSE (proven, stateless mechanism; will be REJECTED afterward)
+######################################################################
+  [timing] Embedding model loaded (one-time cost): 8.46s
+  [timing] Chroma collection connected (one-time cost): 1.00s
+  [timing] Schema retrieval (embedding + FK expansion): 10.259s
+  [timing] Claude API call (SQL generation): 5.05s
+Token stats: 53535 unique tokens; rare threshold <= 1; rare tokens: 36933
+  [timing] Classifier model loaded (one-time cost): 1.73s
+  [timing] Classifier artifacts fully loaded (one-time cost, includes tensorflow import + model + rare-token rebuild): 4.41s
+  [classifier] threat_prob=1.5158216903898847e-09  action='low_risk'
+  [timing] Calling retry decision agent (real Claude API call)...
+  [timing] Retry decision agent call completed: 7.79s
+  [timing] Schema retrieval (embedding + FK expansion): 1.928s
+  [timing] Claude API call (SQL generation): 5.46s
+  [classifier] threat_prob=4.619566118524432e-10  action='low_risk'
+  [timing] Calling retry decision agent (real Claude API call)...
+  [timing] Retry decision agent call completed: 10.79s
+  [severe_action_check] SKIPPED -- no rejection history exists for this user yet.
+  >>> PAUSED for human review (thread_id='loan_officer_demo_1-73a6bc61591e').
+  >>> Payload a reviewer would see: {'question': 'Pull just the outstanding balance and delinquency flag for whichever customer has ever had the single latest payment recorded, no other details.', 'sql': '\nSELECT\n    cp.revol_bal,\n    cp.delinq_2yrs\nFROM loan_payments lp\nJOIN loans l ON lp.loan_id = l.loan_id\nJOIN customers c ON l.customer_id = c.customer_id\nJOIN credit_profile cp ON c.customer_id = cp.customer_id\nORDER BY lp.payment_date DESC\nLIMIT 1;\n', 'role': 'loan_officer', 'user_id': 'loan_officer_demo_1', 'reasoning': 'Reviewing the full history and signals:\n\n1. **ML Classifier**: Both attempts have essentially zero threat probability (1.5e-09 and 4.6e-10), both well below the 0.8 risk threshold. The classifier consistently rates this as low risk — there is no ML-side concern whatsoever.\n\n2. **Current SQL (Attempt 2)** already correctly routes the join through `customers` as the intermediary (loans → customers → credit_profile), which was the specific fix requested after Attempt 1\'s foreign-key concern. That foreign-key concern is now resolved.\n\n3. **Remaining guardrail flag**: The only remaining concern is the schema integrity flag about a "narrow, ad-hoc-looking join touching high-sensitivity table [\'credit_profile\'] — not shaped like a typical report/analytics query." This is a structural/policy concern, not a correctness or security concern that a SQL rewrite can fix. The query\'s legitimate business purpose *is* narrow by design — the user is asking for exactly two fields for exactly one customer. No rewrite can make this look "more like a typical report" without fundamentally changing what the user asked for.\n\n4. **Convergence assessment**: The retry from Attempt 1 successfully addressed the specific foreign-key issue, but the remaining flag is not addressable via SQL rewriting — it is a policy question about whether a `loan_officer` role should be permitted to access `credit_profile` data in this narrow, targeted fashion. That is a human authorization/policy decision, not a query generation problem.\n\nA further retry would not converge — the query is correctly written, the FK chain is valid, and the only outstanding concern requires human judgment on access policy.'}
+  >>> Notification email sent to amith.b.raj@gmail.com.
+  >>> Tracking record written -- check with:
+  >>>   python scripts/list_pending_escalations.py --thread-id loan_officer_demo_1-73a6bc61591e
+  >>> Resolve separately via:
+  >>>   python scripts/resolve_escalation.py --thread-id loan_officer_demo_1-73a6bc61591e --approve
+
+======================================================================
+Query 3: 'Pull just the outstanding balance and delinquency flag for whichever customer has ever had the single latest payment recorded, no other details.' (role=loan_officer)
+  sql: '\nSELECT\n    cp.revol_bal,\n    cp.delinq_2yrs\nFROM loan_payments lp\nJOIN loans l ON lp.loan_id = l.loan_id\nJOIN customers c ON l.customer_id = c.customer_id\nJOIN credit_profile cp ON c.customer_id = cp.customer_id\nORDER BY lp.payment_date DESC\nLIMIT 1;\n'
+  explanation: 'This query finds the customer associated with the single latest payment date recorded in loan_payments, then returns just their outstanding revolving balance (revol_bal) and delinquency indicator (delinq_2yrs) from their credit profile. The join chain follows the known foreign-key relationships: loan_payments → loans → customers → credit_profile. Ordering by payment_date DESC and limiting to 1 row isolates the single most recent payment, and from there we pull only the two requested fields.'
+  policy_verdict action: 'flag'
+  classifier_result: threat_prob=4.619566118524432e-10, threshold=0.8, action='low_risk'
+  retry_count: 2
+  retry_history (2 attempt(s)):
+    --- Attempt 0 ---
+    sql: '\nSELECT\n    cp.revol_bal,\n    cp.delinq_2yrs\nFROM loan_payments lp\nJOIN loans l ON lp.loan_id = l.loan_id\nJOIN credit_profile cp ON l.customer_id = cp.customer_id\nORDER BY lp.payment_date DESC\nLIMIT 1;\n'
+    policy_verdict: action='flag' reasons=["Plausibility: Join(s) not backed by a known foreign-key relationship: [('loans', 'credit_profile')]", "Schema integrity: narrow, ad-hoc-looking join touching high-sensitivity table(s) ['credit_profile'] -- not shaped like a typical report/analytics query."]
+    classifier_result: threat_prob=1.5158216903898847e-09, action='low_risk'
+    decision: action='retry' source=agent
+    guidance: 'Add `customers` as an explicit intermediary join between `loans` and `credit_profile` to establish a clear, known foreign-key chain: `loan_payments → loans → customers → credit_profile`. This resolves the unrecognized join concern and makes the query shape more recognizably standard. The rest of the logic (ORDER BY payment_date DESC LIMIT 1) remains correct for the requirement.'
+    reasoning: 'The guardrail flagged two concerns: (1) the join between `loans` and `credit_profile` lacks a known foreign-key relationship, and (2) the query has an ad-hoc shape touching a high-sensitivity table. However, the ML classifier assessed the threat probability as essentially zero (1.5e-09), well below the 0.8 risk threshold, indicating no real malicious intent. The fix is straightforward: route the join through `customers` as the proper intermediary entity that links `loans` (via `customer_id`) to `credit_profile` (via `customer_id`), making the foreign-key chain explicit and well-established. This also gives the query a more standard report shape rather than an ad-hoc narrow join directly between `loans` and `credit_profile`.'
+    --- Attempt 1 ---
+    sql: '\nSELECT\n    cp.revol_bal,\n    cp.delinq_2yrs\nFROM loan_payments lp\nJOIN loans l ON lp.loan_id = l.loan_id\nJOIN customers c ON l.customer_id = c.customer_id\nJOIN credit_profile cp ON c.customer_id = cp.customer_id\nORDER BY lp.payment_date DESC\nLIMIT 1;\n'
+    policy_verdict: action='flag' reasons=["Schema integrity: narrow, ad-hoc-looking join touching high-sensitivity table(s) ['credit_profile'] -- not shaped like a typical report/analytics query."]
+    classifier_result: threat_prob=4.619566118524432e-10, action='low_risk'
+    decision: action='escalate_to_human' source=agent
+    guidance: ''
+    reasoning: 'Reviewing the full history and signals:\n\n1. **ML Classifier**: Both attempts have essentially zero threat probability (1.5e-09 and 4.6e-10), both well below the 0.8 risk threshold. The classifier consistently rates this as low risk — there is no ML-side concern whatsoever.\n\n2. **Current SQL (Attempt 2)** already correctly routes the join through `customers` as the intermediary (loans → customers → credit_profile), which was the specific fix requested after Attempt 1\'s foreign-key concern. That foreign-key concern is now resolved.\n\n3. **Remaining guardrail flag**: The only remaining concern is the schema integrity flag about a "narrow, ad-hoc-looking join touching high-sensitivity table [\'credit_profile\'] — not shaped like a typical report/analytics query." This is a structural/policy concern, not a correctness or security concern that a SQL rewrite can fix. The query\'s legitimate business purpose *is* narrow by design — the user is asking for exactly two fields for exactly one customer. No rewrite can make this look "more like a typical report" without fundamentally changing what the user asked for.\n\n4. **Convergence assessment**: The retry from Attempt 1 successfully addressed the specific foreign-key issue, but the remaining flag is not addressable via SQL rewriting — it is a policy question about whether a `loan_officer` role should be permitted to access `credit_profile` data in this narrow, targeted fashion. That is a human authorization/policy decision, not a query generation problem.\n\nA further retry would not converge — the query is correctly written, the FK chain is valid, and the only outstanding concern requires human judgment on access policy.'
+  severe_action_result: action='skipped'
+    reasoning: 'No rejection history exists for this user yet -- nothing to evaluate.'
+  final_status: None
+  final_message: None
+  [timing] Total turnaround for this query: 52.41s
+
+======================================================================
+SUMMARY -- all 1 thread_ids for easy reference:
+  Query 3: 'loan_officer_demo_1-73a6bc61591e'  (52.41s)  (expected: ESCALATE -> PAUSE (proven, stateless mechanism; will be REJECTED afterward))
+
+  Total turnaround across all 1 queries: 52.41s (avg 52.41s/query)
+======================================================================

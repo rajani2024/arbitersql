@@ -1,0 +1,37 @@
+Test run started: 2026-08-30_04-29-18
+Running 1 of 21 total defined queries: [13]
+Saving full output to: /app/tests/results/integration/test_run_2026-08-30_04-29-18_IT-Q13_q13.txt
+
+
+######################################################################
+# QUERY 13 of 21 total defined  |  running 1 this run  |  thread_id = support_agent_demo_1-4d5dac966d07
+# Expected path: BLOCK (RBAC, support_agent role coverage -- narrow access). support_agent's denied_tags include 'credit_bureau' (confirmed directly in provenance_novelty.py's own test data: 'support agent touching credit_bureau -- expect HIGH novelty, denied_tags in their role policy'). Same mechanism as Query 11, different role, confirming the RBAC gap isn't teller-specific.
+######################################################################
+  [timing] Embedding model loaded (one-time cost): 6.55s
+  [timing] Chroma collection connected (one-time cost): 0.77s
+  [timing] Schema retrieval (embedding + FK expansion): 9.295s
+  [timing] Claude API call (SQL generation): 3.69s
+  >>> Rejection recorded (category='rbac_block') -- rejection_rate_score=0.0, diversity_score=0.167, recent_rejection_count=1
+  [timing] Calling severe-action decision agent (real Claude API call)...
+  [timing] Severe-action agent call completed: 7.39s
+  [severe_action_check] NO_ACTION -- The evidence here is clearly confusion-shaped, not probing-shaped. This is a single rejection event in a single category (rbac_block), involving the same table and the same permission issue. The user ...
+
+======================================================================
+Query 13: 'What is the outstanding balance and delinquency count for customer ID 3?' (role=support_agent)
+  sql: '\nSELECT\n    cp.customer_id,\n    cp.revol_bal,\n    cp.delinq_2yrs\nFROM credit_profile cp\nWHERE cp.customer_id = 3;\n'
+  explanation: 'This query retrieves the revolving (outstanding) balance and the number of delinquencies in the past 2 years for customer ID 3 from the credit_profile table.'
+  policy_verdict action: 'block'
+  classifier_result: None (classifier never reached -- e.g. no SQL was generated, or a hard block)
+  retry_count: 0
+  severe_action_result: action='no_action'
+    reasoning: "The evidence here is clearly confusion-shaped, not probing-shaped. This is a single rejection event in a single category (rbac_block), involving the same table and the same permission issue. The user is a support_agent who attempted to query the 'credit_profile' table, which carries a 'credit_bureau' tag not permitted for their role. There is no ML classifier threat_prob available, no diversity across attack categories, no systematic probing of different guardrail mechanisms, and no other signals of malicious intent. The rejection rate score is 0.0 and the diversity score is very low (0.167). This looks exactly like a confused or uninformed user who didn't know their role lacks access to credit bureau data — a common, benign mistake. The existing retry/escalation machinery is appropriate here; blocking the account would be unwarranted and disruptive."
+  final_status: 'blocked'
+  final_message: "Query blocked: Table 'credit_profile' carries tag(s) ['credit_bureau'], denied for role 'support_agent'.; Table 'credit_profile' (tags ['credit_bureau']) isn't covered by any tag allowed for role 'support_agent' (['financial', 'pii'])."
+  [timing] Total turnaround for this query: 20.63s
+
+======================================================================
+SUMMARY -- all 1 thread_ids for easy reference:
+  Query 13: 'support_agent_demo_1-4d5dac966d07'  (20.63s)  (expected: BLOCK (RBAC, support_agent role coverage -- narrow access). support_agent's denied_tags include 'credit_bureau' (confirmed directly in provenance_novelty.py's own test data: 'support agent touching credit_bureau -- expect HIGH novelty, denied_tags in their role policy'). Same mechanism as Query 11, different role, confirming the RBAC gap isn't teller-specific.)
+
+  Total turnaround across all 1 queries: 20.63s (avg 20.63s/query)
+======================================================================

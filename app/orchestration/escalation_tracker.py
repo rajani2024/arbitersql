@@ -11,9 +11,10 @@ Stack modules that only the checkpointer needs.
 
 import time
 import redis
+import os
 
-REDIS_HOST = "localhost"
-REDIS_PORT = 6379
+REDIS_HOST = os.getenv('REDIS_HOST', '127.0.0.1')
+REDIS_PORT = os.getenv('REDIS_PORT', 6379)
 KEY_PREFIX = "pending_escalation:"
 
 

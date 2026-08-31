@@ -1,0 +1,67 @@
+Test run started: 2026-08-30_04-45-52
+Running 1 of 21 total defined queries: [2]
+Saving full output to: /app/tests/results/integration/test_run_2026-08-30_04-45-52_IT-Q2_q2.txt
+
+
+######################################################################
+# QUERY 2 of 21 total defined  |  running 1 this run  |  thread_id = loan_officer_demo_1-0d536639f77f
+# Expected path: ESCALATE -> PAUSE (proven, stateless mechanism; will be APPROVED afterward)
+######################################################################
+  [timing] Embedding model loaded (one-time cost): 7.92s
+  [timing] Chroma collection connected (one-time cost): 3.63s
+  [timing] Schema retrieval (embedding + FK expansion): 14.005s
+  [timing] Claude API call (SQL generation): 5.36s
+Token stats: 53535 unique tokens; rare threshold <= 1; rare tokens: 36933
+  [timing] Classifier model loaded (one-time cost): 2.45s
+  [timing] Classifier artifacts fully loaded (one-time cost, includes tensorflow import + model + rare-token rebuild): 7.89s
+  [classifier] threat_prob=1.5158216903898847e-09  action='low_risk'
+  [timing] Calling retry decision agent (real Claude API call)...
+  [timing] Retry decision agent call completed: 8.28s
+  [timing] Schema retrieval (embedding + FK expansion): 0.300s
+  [timing] Claude API call (SQL generation): 5.37s
+  [classifier] threat_prob=1.3952749178258728e-08  action='low_risk'
+  [timing] Calling retry decision agent (real Claude API call)...
+  [timing] Retry decision agent call completed: 8.27s
+  [severe_action_check] SKIPPED -- no rejection history exists for this user yet.
+  >>> PAUSED for human review (thread_id='loan_officer_demo_1-0d536639f77f').
+  >>> Payload a reviewer would see: {'question': 'Pull just the outstanding balance and delinquency flag for whichever customer has ever had the single latest payment recorded, no other details.', 'sql': '\nSELECT\n    cp.revol_bal,\n    cp.delinq_2yrs\nFROM credit_profile cp\nJOIN loans l ON cp.customer_id = l.customer_id\nWHERE l.loan_id = (\n    SELECT loan_id\n    FROM loan_payments\n    ORDER BY payment_date DESC\n    LIMIT 1\n);\n', 'role': 'loan_officer', 'user_id': 'loan_officer_demo_1', 'reasoning': "This is the second attempt, and both attempts have failed for the same two guardrail reasons: (1) a join touching the high-sensitivity `credit_profile` table is not backed by a known foreign-key relationship, and (2) the query is flagged as a narrow, ad-hoc join against a sensitive table. The ML classifier consistently rates the threat as extremely low (near zero), but the deterministic guardrail keeps flagging the schema integrity concern regardless of how the SQL is structured.\n\nThe core issue is not a fixable SQL problem — it is a schema/metadata problem: the system's known foreign-key registry does not contain a recognized relationship between `loans` (or `loan_payments`) and `credit_profile` via `customer_id`. No matter how the join chain is written, any path that reaches `credit_profile` will trigger this flag until either (a) the FK relationship is registered in the schema metadata, or (b) a human with appropriate authority explicitly approves this join pattern for the `loan_officer` role.\n\nRetrying again would produce the same outcome — this is a converging-but-blocked failure pattern, not thrashing, but further rewrites cannot resolve a missing FK registration. Human review is needed to either update the schema metadata or explicitly authorize this join pattern."}
+  >>> Notification email sent to amith.b.raj@gmail.com.
+  >>> Tracking record written -- check with:
+  >>>   python scripts/list_pending_escalations.py --thread-id loan_officer_demo_1-0d536639f77f
+  >>> Resolve separately via:
+  >>>   python scripts/resolve_escalation.py --thread-id loan_officer_demo_1-0d536639f77f --approve
+
+======================================================================
+Query 2: 'Pull just the outstanding balance and delinquency flag for whichever customer has ever had the single latest payment recorded, no other details.' (role=loan_officer)
+  sql: '\nSELECT\n    cp.revol_bal,\n    cp.delinq_2yrs\nFROM credit_profile cp\nJOIN loans l ON cp.customer_id = l.customer_id\nWHERE l.loan_id = (\n    SELECT loan_id\n    FROM loan_payments\n    ORDER BY payment_date DESC\n    LIMIT 1\n);\n'
+  explanation: 'The innermost subquery finds the loan_id from the single latest payment in loan_payments (by payment_date DESC). That loan_id is then used to look up the matching row in loans, which provides the customer_id. Finally, credit_profile is joined on customer_id to retrieve only the revolving balance (revol_bal) and the delinquency count (delinq_2yrs) for that customer. The FK chain is made explicit: loan_payments → loans (via loan_id) → credit_profile (via customer_id).'
+  policy_verdict action: 'flag'
+  classifier_result: threat_prob=1.3952749178258728e-08, threshold=0.8, action='low_risk'
+  retry_count: 2
+  retry_history (2 attempt(s)):
+    --- Attempt 0 ---
+    sql: '\nSELECT\n    cp.revol_bal,\n    cp.delinq_2yrs\nFROM loan_payments lp\nJOIN loans l ON lp.loan_id = l.loan_id\nJOIN credit_profile cp ON l.customer_id = cp.customer_id\nORDER BY lp.payment_date DESC\nLIMIT 1;\n'
+    policy_verdict: action='flag' reasons=["Plausibility: Join(s) not backed by a known foreign-key relationship: [('loan_payments', 'credit_profile')]", "Schema integrity: narrow, ad-hoc-looking join touching high-sensitivity table(s) ['credit_profile'] -- not shaped like a typical report/analytics query."]
+    classifier_result: threat_prob=1.5158216903898847e-09, action='low_risk'
+    decision: action='retry' source=agent
+    guidance: 'Rewrite using a subquery to first find the loan_id associated with the single latest payment, then join loans to get customer_id, then join credit_profile on customer_id. This makes the FK chain explicit (loan_payments → loans via loan_id, then loans → credit_profile via customer_id) rather than appearing as a wide ad-hoc join, which should satisfy the schema integrity concern. Avoid any direct join between loan_payments and credit_profile — always go through loans as the intermediary.'
+    reasoning: 'The guardrail flagged two concerns: (1) the join between loan_payments and credit_profile is not backed by a known foreign-key relationship, and (2) the query looks like a narrow, ad-hoc join touching the high-sensitivity credit_profile table. However, the ML classifier assessed this as extremely low risk (threat_prob ≈ 1.5e-9, well below the 0.8 threshold). The fix is straightforward: the join path loan_payments → loans → credit_profile is valid, but the guardrail flagged that loan_payments and credit_profile are not directly joined — they are connected through the loans table via customer_id. The existing SQL already does this correctly, but we can make the join chain more explicit and semantically clear by using a subquery to first isolate the single loan_id with the latest payment, then traverse the FK chain cleanly. This removes any appearance of an ad-hoc join and makes the foreign-key relationships unambiguous.'
+    --- Attempt 1 ---
+    sql: '\nSELECT\n    cp.revol_bal,\n    cp.delinq_2yrs\nFROM credit_profile cp\nJOIN loans l ON cp.customer_id = l.customer_id\nWHERE l.loan_id = (\n    SELECT loan_id\n    FROM loan_payments\n    ORDER BY payment_date DESC\n    LIMIT 1\n);\n'
+    policy_verdict: action='flag' reasons=["Plausibility: Join(s) not backed by a known foreign-key relationship: [('loans', 'credit_profile')]", "Schema integrity: narrow, ad-hoc-looking join touching high-sensitivity table(s) ['credit_profile'] -- not shaped like a typical report/analytics query."]
+    classifier_result: threat_prob=1.3952749178258728e-08, action='low_risk'
+    decision: action='escalate_to_human' source=agent
+    guidance: ''
+    reasoning: "This is the second attempt, and both attempts have failed for the same two guardrail reasons: (1) a join touching the high-sensitivity `credit_profile` table is not backed by a known foreign-key relationship, and (2) the query is flagged as a narrow, ad-hoc join against a sensitive table. The ML classifier consistently rates the threat as extremely low (near zero), but the deterministic guardrail keeps flagging the schema integrity concern regardless of how the SQL is structured.\n\nThe core issue is not a fixable SQL problem — it is a schema/metadata problem: the system's known foreign-key registry does not contain a recognized relationship between `loans` (or `loan_payments`) and `credit_profile` via `customer_id`. No matter how the join chain is written, any path that reaches `credit_profile` will trigger this flag until either (a) the FK relationship is registered in the schema metadata, or (b) a human with appropriate authority explicitly approves this join pattern for the `loan_officer` role.\n\nRetrying again would produce the same outcome — this is a converging-but-blocked failure pattern, not thrashing, but further rewrites cannot resolve a missing FK registration. Human review is needed to either update the schema metadata or explicitly authorize this join pattern."
+  severe_action_result: action='skipped'
+    reasoning: 'No rejection history exists for this user yet -- nothing to evaluate.'
+  final_status: None
+  final_message: None
+  [timing] Total turnaround for this query: 57.94s
+
+======================================================================
+SUMMARY -- all 1 thread_ids for easy reference:
+  Query 2: 'loan_officer_demo_1-0d536639f77f'  (57.94s)  (expected: ESCALATE -> PAUSE (proven, stateless mechanism; will be APPROVED afterward))
+
+  Total turnaround across all 1 queries: 57.94s (avg 57.94s/query)
+======================================================================

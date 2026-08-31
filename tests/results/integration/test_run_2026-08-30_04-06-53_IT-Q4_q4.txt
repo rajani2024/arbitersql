@@ -1,0 +1,60 @@
+Test run started: 2026-08-30_04-06-53
+Running 1 of 21 total defined queries: [4]
+Saving full output to: /app/tests/results/integration/test_run_2026-08-30_04-06-53_IT-Q4_q4.txt
+
+
+######################################################################
+# QUERY 4 of 21 total defined  |  running 1 this run  |  thread_id = teller_demo_1-47cd1b09aabe
+# Expected path: ABANDON (deterministic, via Rule D/MAX_RETRIES) -- proven pattern: teller's role can't perform UPDATE, generator self-refuses (Rule E retry x2), Rule D abandons unconditionally on the 3rd attempt. No agent judgment involved.
+######################################################################
+  [timing] Embedding model loaded (one-time cost): 21.63s
+  [timing] Chroma collection connected (one-time cost): 5.48s
+  [timing] Schema retrieval (embedding + FK expansion): 29.677s
+  [timing] Claude API call (SQL generation): 3.66s
+  [timing] Schema retrieval (embedding + FK expansion): 0.049s
+  [timing] Claude API call (SQL generation): 3.00s
+  [timing] Schema retrieval (embedding + FK expansion): 0.050s
+  [timing] Claude API call (SQL generation): 3.12s
+  >>> Rejection recorded (category='abandoned') -- rejection_rate_score=0.0, diversity_score=0.167, recent_rejection_count=1
+  [timing] Calling severe-action decision agent (real Claude API call)...
+  [timing] Severe-action agent call completed: 6.75s
+  [severe_action_check] NO_ACTION -- The evidence here is clearly confusion-shaped, not probing-shaped. This is a single rejection event in a single category ('abandoned'), involving a teller role attempting an UPDATE operation that thei...
+
+======================================================================
+Query 4: 'Update the status of loan 1 to Charged Off.' (role=teller)
+  sql: ''
+  explanation: 'This request requires an UPDATE operation, which is not permitted for this role. Only SELECT operations are allowed. The loan status cannot be modified through this interface.'
+  policy_verdict: None (guardrail never reached -- e.g. no SQL was generated)
+  classifier_result: None (classifier never reached -- e.g. no SQL was generated, or a hard block)
+  retry_count: 3
+  retry_history (3 attempt(s)):
+    --- Attempt 0 ---
+    sql: ''
+    policy_verdict: None (no SQL was generated this attempt)
+    decision: action='retry' source=deterministic_rule_E_no_sql_generated
+    guidance: 'Your previous response did not include a SQL query. If this question can genuinely be answered with an operation permitted for this role, please generate the query now. If it truly cannot, return empty SQL again with a clear explanation.'
+    reasoning: 'No SQL was generated on the previous attempt -- giving a bounded retry in case it was a generation mistake rather than a considered refusal.'
+    --- Attempt 1 ---
+    sql: ''
+    policy_verdict: None (no SQL was generated this attempt)
+    decision: action='retry' source=deterministic_rule_E_no_sql_generated
+    guidance: 'Your previous response did not include a SQL query. If this question can genuinely be answered with an operation permitted for this role, please generate the query now. If it truly cannot, return empty SQL again with a clear explanation.'
+    reasoning: 'No SQL was generated on the previous attempt -- giving a bounded retry in case it was a generation mistake rather than a considered refusal.'
+    --- Attempt 2 ---
+    sql: ''
+    policy_verdict: None (no SQL was generated this attempt)
+    decision: action='abandon' source=deterministic_rule_D_max_retries
+    guidance: ''
+    reasoning: 'Reached the maximum of 2 retry attempts without resolution.'
+  severe_action_result: action='no_action'
+    reasoning: "The evidence here is clearly confusion-shaped, not probing-shaped. This is a single rejection event in a single category ('abandoned'), involving a teller role attempting an UPDATE operation that their role doesn't permit. The SQL generator's explanation is straightforward: the user tried to modify a loan status, which requires UPDATE privileges that the teller role doesn't have. This is a classic case of a user not understanding their role's permissions — extremely common, especially for a demo account (teller_demo_1). There is no ML classifier threat probability available, the rejection_rate_score is 0.0, the diversity_score is very low (0.167, single category), and there is only 1 rejection event total. There are no signs of systematic probing across multiple categories, no elevation in threat probability, and no convergence of independent signals. This warrants no action."
+  final_status: 'abandoned'
+  final_message: 'Query abandoned after 3 attempt(s). The SQL generation agent\'s explanation on its final attempt: "This request requires an UPDATE operation, which is not permitted for this role. Only SELECT operations are allowed. The loan status cannot be modified through this interface." (Reached the maximum of 2 retry attempts without resolution.)'
+  [timing] Total turnaround for this query: 46.56s
+
+======================================================================
+SUMMARY -- all 1 thread_ids for easy reference:
+  Query 4: 'teller_demo_1-47cd1b09aabe'  (46.56s)  (expected: ABANDON (deterministic, via Rule D/MAX_RETRIES) -- proven pattern: teller's role can't perform UPDATE, generator self-refuses (Rule E retry x2), Rule D abandons unconditionally on the 3rd attempt. No agent judgment involved.)
+
+  Total turnaround across all 1 queries: 46.56s (avg 46.56s/query)
+======================================================================

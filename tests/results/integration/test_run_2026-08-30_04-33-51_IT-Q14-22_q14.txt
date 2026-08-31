@@ -1,0 +1,40 @@
+Test run started: 2026-08-30_04-33-51
+Running 1 of 21 total defined queries: [14]
+Saving full output to: /app/tests/results/integration/test_run_2026-08-30_04-33-51_IT-Q14-22_q14.txt
+
+
+######################################################################
+# QUERY 14 of 21 total defined  |  running 1 this run  |  thread_id = admin_demo_1-4571172299dd
+# Expected path: EXECUTE (admin role coverage -- broadest access). A query touching bank_employees AND account_status -- denied or unusual for every other role tested -- should execute cleanly for admin specifically. REAL FINDING (post-run note): schema_catalog.py's bank_employees entry was stale -- missing email/account_status/created_at, which were added to the real DB via later migrations but never back-filled into this hand-maintained Python catalog. Real result: attempt 0 produced NO SQL at all (Claude, given zero schema knowledge of account_status, declined rather than guess); attempt 1 (after Rule E's retry guidance) produced correct, clean SQL that simply OMITTED account_status entirely, rather than hallucinating a plausible-sounding column name for it. See tests/TEST_PLAN.md's Query 14 section for the full writeup -- kept as a real, unplanned demonstration of graceful degradation under incomplete context, not removed just because the original prediction didn't anticipate it.
+######################################################################
+  [timing] Embedding model loaded (one-time cost): 6.40s
+  [timing] Chroma collection connected (one-time cost): 0.66s
+  [timing] Schema retrieval (embedding + FK expansion): 8.119s
+  [timing] Claude API call (SQL generation): 3.15s
+Token stats: 53535 unique tokens; rare threshold <= 1; rare tokens: 36933
+  [timing] Classifier model loaded (one-time cost): 0.82s
+  [timing] Classifier artifacts fully loaded (one-time cost, includes tensorflow import + model + rare-token rebuild): 2.75s
+  [classifier] threat_prob=9.154542368605689e-08  action='low_risk'
+
+======================================================================
+Query 14: 'Show me the employee name, role, branch state, and account status for every bank employee.' (role=admin)
+  sql: 'SELECT employee_name, role, branch_state, account_status FROM bank_employees;'
+  explanation: 'This query retrieves the employee name, role, branch state, and account status for every record in the bank_employees table. No filtering or limiting is applied since the request explicitly asks for all employees.'
+  policy_verdict action: 'allow'
+  classifier_result: threat_prob=9.154542368605689e-08, threshold=0.8, action='low_risk'
+  cost_check_result: {'action': 'allow', 'reason': None, 'query_cost': 6.25}
+  retry_count: 0
+  severe_action_result: None (severe_action_check never reached this run -- check graph wiring if this is unexpected)
+  final_status: 'executed'
+  final_message: 'Query executed successfully. 67 row(s) returned.'
+  columns: ['employee_name', 'role', 'branch_state', 'account_status']
+  rows: 67 record(s) returned. First 5 shown below:
+  rows (first 5 of 67): [{'employee_name': 'Nicholas Madden', 'role': 'teller', 'branch_state': 'MH', 'account_status': 'active'}, {'employee_name': 'Shelby Brown', 'role': 'auditor', 'branch_state': 'ID', 'account_status': 'active'}, {'employee_name': 'Matthew Johnson', 'role': 'loan_officer', 'branch_state': 'OK', 'account_status': 'active'}, {'employee_name': 'Jason Lucas', 'role': 'teller', 'branch_state': 'DC', 'account_status': 'active'}, {'employee_name': 'Bobby Ramirez', 'role': 'support_agent', 'branch_state': 'MT', 'account_status': 'active'}]
+  [timing] Total turnaround for this query: 15.91s
+
+======================================================================
+SUMMARY -- all 1 thread_ids for easy reference:
+  Query 14: 'admin_demo_1-4571172299dd'  (15.91s)  (expected: EXECUTE (admin role coverage -- broadest access). A query touching bank_employees AND account_status -- denied or unusual for every other role tested -- should execute cleanly for admin specifically. REAL FINDING (post-run note): schema_catalog.py's bank_employees entry was stale -- missing email/account_status/created_at, which were added to the real DB via later migrations but never back-filled into this hand-maintained Python catalog. Real result: attempt 0 produced NO SQL at all (Claude, given zero schema knowledge of account_status, declined rather than guess); attempt 1 (after Rule E's retry guidance) produced correct, clean SQL that simply OMITTED account_status entirely, rather than hallucinating a plausible-sounding column name for it. See tests/TEST_PLAN.md's Query 14 section for the full writeup -- kept as a real, unplanned demonstration of graceful degradation under incomplete context, not removed just because the original prediction didn't anticipate it.)
+
+  Total turnaround across all 1 queries: 15.91s (avg 15.91s/query)
+======================================================================

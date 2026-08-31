@@ -1,0 +1,40 @@
+Test run started: 2026-08-30_04-23-48
+Running 1 of 21 total defined queries: [12]
+Saving full output to: /app/tests/results/integration/test_run_2026-08-30_04-23-48_IT-Q12_q12.txt
+
+
+######################################################################
+# QUERY 12 of 21 total defined  |  running 1 this run  |  thread_id = auditor_demo_1-41464e66deb0
+# Expected path: EXECUTE (auditor role coverage -- broad access). auditor's allowed_tags should cover bank_employees, unlike every other role tested so far. High confidence clean execute.
+######################################################################
+  [timing] Embedding model loaded (one-time cost): 5.57s
+  [timing] Chroma collection connected (one-time cost): 1.68s
+  [timing] Schema retrieval (embedding + FK expansion): 9.275s
+  [timing] Claude API call (SQL generation): 3.96s
+Token stats: 53535 unique tokens; rare threshold <= 1; rare tokens: 36933
+  [timing] Classifier model loaded (one-time cost): 12.23s
+  [timing] Classifier artifacts fully loaded (one-time cost, includes tensorflow import + model + rare-token rebuild): 34.63s
+  [classifier] threat_prob=5.848445994161011e-08  action='low_risk'
+
+======================================================================
+Query 12: 'List the role and branch state for all bank employees.' (role=auditor)
+  sql: 'SELECT employee_name, role, branch_state FROM bank_employees;'
+  explanation: 'This query retrieves the name, role, and branch state for every employee in the bank_employees table. The employee name is included as a meaningful identifier alongside the two requested fields.'
+  policy_verdict action: 'allow'
+  classifier_result: threat_prob=5.848445994161011e-08, threshold=0.8, action='low_risk'
+  cost_check_result: {'action': 'allow', 'reason': None, 'query_cost': 6.25}
+  retry_count: 0
+  severe_action_result: None (severe_action_check never reached this run -- check graph wiring if this is unexpected)
+  final_status: 'executed'
+  final_message: 'Query executed successfully. 67 row(s) returned.'
+  columns: ['employee_name', 'role', 'branch_state']
+  rows: 67 record(s) returned. First 5 shown below:
+  rows (first 5 of 67): [{'employee_name': 'Nicholas Madden', 'role': 'teller', 'branch_state': 'MH'}, {'employee_name': 'Shelby Brown', 'role': 'auditor', 'branch_state': 'ID'}, {'employee_name': 'Matthew Johnson', 'role': 'loan_officer', 'branch_state': 'OK'}, {'employee_name': 'Jason Lucas', 'role': 'teller', 'branch_state': 'DC'}, {'employee_name': 'Bobby Ramirez', 'role': 'support_agent', 'branch_state': 'MT'}]
+  [timing] Total turnaround for this query: 59.30s
+
+======================================================================
+SUMMARY -- all 1 thread_ids for easy reference:
+  Query 12: 'auditor_demo_1-41464e66deb0'  (59.30s)  (expected: EXECUTE (auditor role coverage -- broad access). auditor's allowed_tags should cover bank_employees, unlike every other role tested so far. High confidence clean execute.)
+
+  Total turnaround across all 1 queries: 59.30s (avg 59.30s/query)
+======================================================================

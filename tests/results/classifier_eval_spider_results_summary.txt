@@ -1,0 +1,11 @@
+======================================================================
+SPIDER FALSE-POSITIVE EVALUATION -- SUMMARY
+(Full dataset, benign-only, matching the thesis's Section 7.8.2 methodology)
+======================================================================
+Total Spider queries evaluated: 10806
+Successfully scored: 10806
+Classifier errors / skipped (excluded from rate calc): 0
+False positives (threat_prob >= 0.8): 0
+False-positive rate: 0.0000 (0.00%)
+
+Full results saved to: /app/tests/results/classifier_eval_spider_results.json
